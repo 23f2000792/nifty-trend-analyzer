@@ -1,6 +1,6 @@
 """
 src/pipeline.py
-Runs every pipeline stage as plain function calls, so the same sequence
+Runs the price/feature/model stages as plain function calls, so the same sequence
 works from the command line (scripts/run_pipeline.py) and from inside the
 running Streamlit app itself. app.py wraps run_full_pipeline() in a
 Streamlit cache with a time-to-live, so the dashboard refreshes itself on
@@ -12,7 +12,7 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import data_fetch, news_fetch, sentiment, features, model, backtest
+from src import data_fetch, features, model, backtest
 
 
 def run_full_pipeline():

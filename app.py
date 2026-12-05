@@ -375,7 +375,7 @@ def render_header():
     st.markdown('<div style="font-size:11px;font-weight:800;letter-spacing:.18em;color:#0f766e;margin-bottom:8px;">MARKET INTELLIGENCE / INDIA</div>', unsafe_allow_html=True)
     st.markdown('<div class="page-title">Nifty 50 Trend Analyzer</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="page-subtitle">News sentiment, technical and fundamental signals, '
+        '<div class="page-subtitle">Technical and fundamental signals, '
         "backtested against the Nifty 50 index.</div>",
         unsafe_allow_html=True,
     )
@@ -396,7 +396,7 @@ def render_status_row(last_run_epoch, error_note=None):
         st.markdown(
             f'<div class="status-row">'
             f'<span><span class="status-dot"></span>Data refreshed {age} '
-            f"&middot; sentiment scored with {backend_label} "
+            f"&middot; "
             f"&middot; refreshes automatically every {PIPELINE_REFRESH_HOURS:g} hours</span>"
             f"</div>",
             unsafe_allow_html=True,
@@ -464,15 +464,6 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
         )
     else:
         cards.append(kpi_card("Strategy return (backtest)", "Pending", context="Waiting on first pipeline run"))
-
-    names_with_news = int((pd.to_numeric(latest.get("has_news", 0), errors="coerce").fillna(0) > 0).sum()) if "has_news" in latest else int((pd.to_numeric(latest["news_count"], errors="coerce").fillna(0) > 0).sum())
-    cards.append(
-        kpi_card(
-            "Names with news",
-            f"{names_with_news}",
-            context="Constituents with at least one matched headline",
-        )
-    )
 
     kpi_html = f'<div class="kpi-grid">{"".join(cards)}</div>'
     # Render custom card HTML in an isolated iframe to prevent Markdown parser
@@ -694,13 +685,13 @@ def render_market_pulse(features_df):
         st.info("No feature dataset is available yet. Trigger a refresh or inspect deployment logs.")
         return
     d = features_df.copy()
-    d["Date"] = pd.to_datetime(d["Date"], errors="coerce")
+    d["Date"] = pd.to_datetime(d["Date"], errors="coerce", utc=True).dt.tz_localize(None)
     d = d.replace([np.inf, -np.inf], np.nan).dropna(subset=["Date", "ticker"])
     if d.empty:
         st.warning("The feature file exists but contains no valid dated ticker observations.")
         return
     latest_date = d["Date"].max()
-    age_days = max(0, (pd.Timestamp.now().normalize() - latest_date.normalize()).days)
+    age_days = max(0, (pd.Timestamp.now(tz="UTC").tz_localize(None).normalize() - latest_date.normalize()).days)
     if age_days > 5:
         st.warning(f"Market data appears stale: latest feature date is {latest_date:%d %b %Y} ({age_days} calendar days old). Treat rankings as historical, not current.")
     latest = d[d["Date"] == latest_date].copy()
@@ -715,13 +706,9 @@ def render_market_pulse(features_df):
     latest["company"] = latest["ticker"].map(NIFTY50).fillna(latest["ticker"])
     valid_change = latest["daily_change_pct"].dropna()
     adv = int((valid_change > 0).sum()); dec = int((valid_change < 0).sum()); unchanged = int((valid_change == 0).sum())
-    sentiment = pd.to_numeric(latest.get("sentiment_score", pd.Series(index=latest.index,dtype=float)), errors="coerce")
-    news = pd.to_numeric(latest.get("has_news", latest.get("news_count", pd.Series(index=latest.index,dtype=float))), errors="coerce").fillna(0)
     cards = [
         kpi_card("Constituents covered", f"{latest['ticker'].nunique():,}", f"Latest feature date · {latest_date:%d %b %Y}"),
         kpi_card("Advancers / decliners", f"{adv} / {dec}", f"{unchanged} unchanged · from available close-to-close observations"),
-        kpi_card("Mean sentiment", f"{sentiment.mean():+.3f}" if sentiment.notna().any() else "N/A", "Sentiment is experimental, not production ranker input"),
-        kpi_card("Names with news", f"{int((news>0).sum()):,}", "Coverage indicator; transformed counts are not summed"),
     ]
     render_html_component('<div class="kpi-grid">'+"".join(cards)+"</div>",height=155)
     left,right=st.columns([1.25,1])
@@ -739,27 +726,18 @@ def render_market_pulse(features_df):
                 xaxis_title="Close-to-close change (%)",yaxis_title="",showlegend=False)
             st.plotly_chart(style_fig(fig,height=max(420,16*len(movers))),use_container_width=True)
     with right:
-        st.markdown("**Sentiment distribution**")
-        ss=latest["sentiment_score"] if "sentiment_score" in latest else pd.Series(dtype=float)
-        ss=pd.to_numeric(ss,errors="coerce").dropna()
-        if ss.empty:
-            st.info("Sentiment scores are not present in this dataset.")
-        else:
-            fig=go.Figure(go.Histogram(x=ss,nbinsx=24,marker_color="#0f766e"))
-            fig.update_layout(height=300,xaxis_title="Aggregated sentiment score",yaxis_title="Constituents")
-            st.plotly_chart(style_fig(fig,300),use_container_width=True)
         st.markdown("**Coverage / completeness**")
-        cols=[c for c in ["Close","rsi_14","macd","trailing_pe","sentiment_score","news_count"] if c in latest]
+        cols=[c for c in ["Close","rsi_14","macd","trailing_pe"] if c in latest]
         quality=[]
         for c in cols:
             coverage=float(latest[c].notna().mean()*100)
             quality.append({"Field":c.replace("_"," ").title(),"Available":f"{coverage:.1f}%","Missing":int(latest[c].isna().sum())})
         if quality: st.dataframe(pd.DataFrame(quality),hide_index=True,use_container_width=True)
     st.markdown("**Latest constituent snapshot**")
-    show=[c for c in ["company","ticker","Close","daily_change_pct","rsi_14","macd_diff","sentiment_score","news_count","trailing_pe"] if c in latest]
+    show=[c for c in ["company","ticker","Close","daily_change_pct","rsi_14","macd_diff","trailing_pe"] if c in latest]
     display=latest[show].copy()
-    display=display.rename(columns={"company":"Company","ticker":"Ticker","Close":"Close","daily_change_pct":"Daily change (%)","rsi_14":"RSI 14","macd_diff":"MACD delta","sentiment_score":"Sentiment","news_count":"Log news count","trailing_pe":"Trailing P/E"})
-    for c in ["Daily change (%)","Sentiment","MACD delta","RSI 14","Trailing P/E"]:
+    display=display.rename(columns={"company":"Company","ticker":"Ticker","Close":"Close","daily_change_pct":"Daily change (%)","rsi_14":"RSI 14","macd_diff":"MACD delta","trailing_pe":"Trailing P/E"})
+    for c in ["Daily change (%)","MACD delta","RSI 14","Trailing P/E"]:
         if c in display: display[c]=pd.to_numeric(display[c],errors="coerce").round(3)
     st.dataframe(display.sort_values("Daily change (%)",ascending=False,na_position="last"),
                  hide_index=True,use_container_width=True,height=440)
@@ -770,47 +748,14 @@ def render_market_pulse(features_df):
 
 def render_methodology():
     with st.expander("Methodology and limitations"):
-        st.markdown(f"""
+        st.markdown("""
 **Pipeline**
 
 1. Daily OHLCV for Nifty 50 stocks through `yfinance`.
-2. Financial news headlines from free RSS feeds (Moneycontrol, Economic Times, LiveMint,
-   Business Standard), matched to companies by name.
-3. Headline sentiment scored with the **{SENTIMENT_BACKEND}** backend, aggregated to a
-   daily per-stock score. The live app uses VADER by default to stay within Streamlit
-   Community Cloud's free-tier memory; FinBERT is available locally or in CI for higher
-   accuracy on financial language (`SENTIMENT_BACKEND=finbert`).
-4. Features: RSI (14), MACD, price versus moving-average ratios, volatility, volume
-   change, sector, P/E, plus the news sentiment score and headline count.
-5. An XGBoost classifier predicts the probability that a stock closes up the next
-   trading day.
-6. Evaluated with walk-forward validation, training only on past data and testing on
-   the following block, to avoid lookahead bias, and backtested against the Nifty 50
-   index as the benchmark.
-7. Each prediction carries a SHAP explanation naming the features that drove it.
+2. Technical and available fundamental features: RSI, MACD, moving-average ratios, volatility, volume change, sector and P/E.
+3. An XGBoost classifier estimates the probability that the next session closes higher.
 
-**How the data stays current**
-
-The app attempts a pipeline refresh when its in-process cache expires and a visitor loads
-the page. This is not a durable scheduler: process restarts, ephemeral storage, provider
-rate limits, and concurrent cold starts can affect refresh behavior. For production,
-schedule ingestion/training outside the UI (GitHub Actions or a managed job), persist
-versioned artifacts in durable storage, and have Streamlit read the latest successful
-artifact bundle. Do not rely on page visits as the sole scheduler. A "Refresh now" button next to the status line
-forces an immediate refresh.
-
-**Limitations**
-
-- Markets are close to efficient. A small, believable edge over a coin flip is a
-  realistic outcome for a project like this; a large edge found in a backtest is
-  usually overfitting or data leakage.
-- Free RSS feeds only return recent headlines. Because the live app's storage resets
-  whenever its container restarts, sentiment coverage reflects the latest refresh
-  rather than weeks of accumulated history. Running the pipeline continuously (for
-  example through the included GitHub Actions workflow) builds that longer history.
-- Transaction costs, slippage and liquidity constraints are not modeled in the
-  backtest.
-- This is a research and portfolio artifact, not investment advice.
+News ingestion and sentiment are intentionally disabled in this dashboard because the configured free RSS sources did not reliably resolve issuer matches and returned zero coverage.
         """)
 
 
