@@ -4,6 +4,11 @@ name: Daily Trend Pipeline
 # once a day after the NSE market closes, and commits the refreshed
 # outputs back to the repo so the deployed Streamlit app picks them up
 # automatically on its next load.
+#
+# This CI job uses the FinBERT sentiment backend (higher accuracy on
+# financial text) since a GitHub Actions runner has the memory and time
+# budget for it. The live Streamlit app refreshes itself independently
+# with the lighter VADER backend; see app.py and src/pipeline.py.
 
 on:
   schedule:
@@ -40,10 +45,12 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-finbert.txt
 
       - name: Run full pipeline
         run: python scripts/run_pipeline.py
+        env:
+          SENTIMENT_BACKEND: finbert
 
       - name: Commit refreshed data, model & report
         uses: stefanzweifel/git-auto-commit-action@v5

@@ -59,6 +59,46 @@ illusion.
         └───────────────────┘
 ```
 
+## The app refreshes itself
+
+You do not need to run anything manually, locally or in CI, for the deployed
+dashboard to show current data. `app.py` checks how long ago the pipeline last
+ran; past the configured window (`PIPELINE_REFRESH_HOURS`, 6 hours by default)
+a visit to the page triggers a fresh run automatically: new prices, new news,
+rescored sentiment, a retrained model and a rerun backtest, cached for the
+next visitors. A "Refresh now" button next to the status line forces this on
+demand.
+
+This is why the dashboard has two sentiment backends (`config.py`,
+`src/sentiment.py`):
+
+| Backend | Used by | Why |
+|---|---|---|
+| `vader` (default) | The live Streamlit app | Pure Python, no model download, fits comfortably in Streamlit Community Cloud's free-tier memory, scores headlines in milliseconds |
+| `finbert` | The GitHub Actions workflow, or a local run with `SENTIMENT_BACKEND=finbert` | A BERT model fine-tuned on financial text; more accurate, but needs `torch` and `transformers` plus about 400MB of weights, better suited to a runner or your own machine than a memory-capped web container |
+
+Both write to the same file layout, so the dashboard reads whichever ran most
+recently. The optional heavier dependencies live in a separate file so the
+default install stays light:
+
+```bash
+# default (vader), what the live app needs
+pip install -r requirements.txt
+
+# add FinBERT on top, for local or CI use
+pip install -r requirements.txt -r requirements-finbert.txt
+SENTIMENT_BACKEND=finbert python scripts/run_pipeline.py
+```
+
+One honest limitation: Streamlit Community Cloud's filesystem is not
+permanent. Each time the app's container restarts (periodic recycling, a
+redeploy, or waking from idle), `data/raw/news/news_master.csv` resets, so the
+live app's sentiment reflects whatever RSS feeds returned at the last refresh
+rather than weeks of accumulated history. The GitHub Actions workflow still
+has a role here: running on a schedule and committing its output back to the
+repo builds that longer accumulated history for anyone who wants it, even
+though the live dashboard no longer depends on it to show current data.
+
 ## Project structure
 
 ```
@@ -70,13 +110,14 @@ nifty-trend-analyzer/
 ├── src/
 │   ├── data_fetch.py        # OHLCV + fundamentals via yfinance
 │   ├── news_fetch.py        # RSS scraping + ticker matching
-│   ├── sentiment.py         # FinBERT scoring
+│   ├── sentiment.py         # VADER (default) and FinBERT sentiment scoring
 │   ├── features.py          # technical indicators + merge
 │   ├── model.py             # XGBoost + walk-forward CV
-│   └── backtest.py          # strategy vs. Nifty 50 index
-│   └── explain.py           # SHAP explainability for daily picks
+│   ├── backtest.py          # strategy vs. Nifty 50 index
+│   ├── explain.py           # SHAP explainability for daily picks
+│   └── pipeline.py          # shared orchestrator, used by app.py and the CLI
 ├── scripts/
-│   └── run_pipeline.py      # runs steps 1-6 end to end
+│   └── run_pipeline.py      # runs the pipeline once from the command line
 ├── data/                    # raw + processed data (gitignored)
 ├── models/                  # saved model + metrics (gitignored)
 └── reports/                 # backtest chart output
@@ -92,125 +133,138 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## Run the pipeline
-
-```bash
-python scripts/run_pipeline.py
-```
-
-This runs, in order: price/fundamentals fetch -> news fetch -> FinBERT sentiment
-scoring -> feature engineering -> model training (with walk-forward metrics printed
-to console) -> backtest (prints CAGR / Sharpe / max drawdown / hit-rate vs. Nifty 50,
-and saves a chart to `reports/backtest_chart.png`).
-
-**Important: news history accumulates over time.** Free RSS feeds only expose the
-last ~24-48h of headlines, so sentiment coverage improves the more days you run the
-pipeline (`data/raw/news/news_master.csv` accumulates). For a stronger demo, run it
-daily for 2-3 weeks before training, or schedule it with cron / GitHub Actions.
-
 ## Launch the dashboard
 
 ```bash
 streamlit run app.py
 ```
 
-Shows: today's top-N picks with sentiment/technical drivers, the backtest chart vs.
-Nifty 50, a per-stock drill-down (price + sentiment history), and a methodology
-section with explicit limitations.
+That's the only command needed. On first load the app runs the full pipeline
+itself (price and fundamentals fetch, news fetch, sentiment scoring, feature
+engineering, model training, backtest), shows a spinner while it does, then
+caches the result and reuses it for the configured refresh window (see "The
+app refreshes itself" above). A status line under the header shows how long
+ago the data last refreshed, with a "Refresh now" button to force an
+immediate rerun.
 
-The interface uses a plain, data-journalism-style layout: a KPI band at the top
-(today's top pick, walk-forward accuracy, backtest return versus the index, news
-coverage), a ranked picks table with inline probability bars and plain-language
-SHAP drivers per row, a benchmark comparison chart, and a per-stock drill-down.
-No decorative icons or stock photography; the data and the numbers carry the
-page.
+The interface uses a plain, data-journalism-style layout: a KPI band at the
+top (today's top pick, walk-forward accuracy, backtest return versus the
+index, news coverage), a ranked picks table with inline probability bars and
+plain-language SHAP drivers per row, a benchmark comparison chart, and a
+per-stock drill-down. No decorative icons or stock photography; the data and
+the numbers carry the page.
+
+## Running the pipeline directly (optional)
+
+Useful for debugging a single stage, generating files before a demo, or
+running in CI, but not required for the dashboard itself:
+
+```bash
+python scripts/run_pipeline.py
+```
+
+This runs, in order: price and fundamentals fetch, news fetch, sentiment
+scoring, feature engineering, model training (walk-forward metrics printed to
+console), and the backtest (prints CAGR, Sharpe, max drawdown and hit-rate
+versus the Nifty 50, and saves a chart to `reports/backtest_chart.png`).
+
+## Explainability
+
+Each daily pick comes with a SHAP-based explanation (`src/explain.py`), so
+instead of a bare probability the dashboard shows something like:
+
+> Reliance Industries, P(up tomorrow) = 61.2%
+> Pushed up mainly by: news sentiment (+0.071), RSI (14-day momentum) (+0.044)
+
+This uses `shap.TreeExplainer`, which computes exact feature attributions for
+tree-based models (XGBoost) rather than an approximation, and it is visible
+directly in the dashboard under each pick's row.
 
 ## Deploying so it's live on krishgupta.in
 
-1. Push this repo to GitHub (keep `data/`, `models/`, `reports/` out of git, they're
-   already in `.gitignore`; commit a small sample/demo dataset instead if you want the
-   deployed app to show something out of the box).
-2. Go to [share.streamlit.io](https://share.streamlit.io) (Streamlit Community Cloud,
-   free), connect your GitHub account, pick this repo, set the main file to `app.py`.
-3. Streamlit Cloud gives you a URL like `your-app.streamlit.app`. Link or `<iframe>`
+1. Push this repo to GitHub (keep `data/`, `models/` and `reports/` out of
+   git; they're already in `.gitignore`, since the live app generates them
+   itself on first load).
+2. Go to [share.streamlit.io](https://share.streamlit.io) (Streamlit
+   Community Cloud, free), connect your GitHub account, pick this repo, and
+   set the main file to `app.py`.
+3. Streamlit Cloud gives you a URL like `your-app.streamlit.app`. Link or
+   embed that URL from a project card on krishgupta.in.
+4. Open the app once after deploying; the first visit triggers the pipeline's
+   first run (a minute or two), and every visit after that is instant until
+   the refresh window elapses.
 
-### Explainability
+No GitHub Actions setup, workflow permissions, or scheduled job is required
+for the live dashboard to work or to stay current. The sections below cover
+the optional GitHub Actions workflow, which exists only to build a longer
+accumulated news history with the higher-accuracy FinBERT backend, for
+anyone who wants that on top of what the live app already does on its own.
 
-Each daily pick now comes with a **SHAP-based explanation** (`src/explain.py`),
-so instead of a bare probability you get something like:
+## Optional: a higher-accuracy scheduled run (GitHub Actions)
 
-> Reliance Industries -- P(up tomorrow) = 61.2%
-> Pushed up mainly by: news sentiment (+0.071), RSI (14-day momentum) (+0.044)
-
-This uses `shap.TreeExplainer`, which computes *exact* feature attributions for
-tree-based models (XGBoost) rather than an approximation -- and it's visible
-directly in the Streamlit dashboard under each pick's expander.
-
-## Daily automation (GitHub Actions)
-
-The repo includes `.github/workflows/daily_pipeline.yml`, which runs the full
-pipeline automatically **Mon-Fri at 18:00 IST** (30 min after NSE close) and commits
-the refreshed outputs straight back to the repo, with no server and no manual steps.
+The repo includes `.github/workflows/daily_pipeline.yml`, which runs the
+full pipeline with the FinBERT sentiment backend Monday to Friday at 18:00
+IST (30 minutes after NSE close) and commits the refreshed outputs back to
+the repo. This is separate from, and not required by, the live app's own
+self-refresh; it exists because a GitHub Actions runner has the memory and
+time budget for FinBERT, while the live app intentionally stays on the
+lighter VADER backend to fit a free web container.
 
 What it does on each run:
-1. Checks out the repo and installs `requirements.txt`.
-2. Caches the FinBERT model weights (`~/.cache/huggingface`) between runs so it
-   doesn't re-download ~400MB every single day.
-3. Runs `scripts/run_pipeline.py` (fetch -> news -> sentiment -> features -> model ->
-   backtest).
+
+1. Checks out the repo and installs `requirements.txt` plus
+   `requirements-finbert.txt`.
+2. Caches the FinBERT model weights (`~/.cache/huggingface`) between runs so
+   it doesn't redownload about 400MB every time.
+3. Runs `scripts/run_pipeline.py` with `SENTIMENT_BACKEND=finbert`.
 4. Commits the changed `data/raw/news/news_master.csv`, `data/processed/*.csv`,
-   `models/*.pkl`, `models/*.csv`, and `reports/*.png` back to the repo, using
-   [`git-auto-commit-action`](https://github.com/stefanzweifel/git-auto-commit-action).
+   `models/*.pkl`, `models/*.csv` and `reports/*.png` back to the repo, using
+   [git-auto-commit-action](https://github.com/stefanzweifel/git-auto-commit-action).
 
-Because Streamlit Community Cloud auto-redeploys on every push to the connected
-branch, this means **your live dashboard's "today's picks" refresh themselves daily
-with zero manual intervention** once this is set up.
+To enable it:
 
-**To enable it:**
-1. Push this repo to GitHub as-is. The workflow is already included.
-2. Go to the repo's **Settings -> Actions -> General -> Workflow permissions** and
-   select **"Read and write permissions"** (required so the workflow can commit
-   back to the repo).
-3. That's it. No secrets or API keys are needed (yfinance and the RSS feeds are
-   both free/keyless). You can also trigger a run manually any time from the
-   **Actions** tab via "Run workflow" (`workflow_dispatch`).
-4. Note the cron schedule (`30 12 * * 1-5`, UTC) runs Monday to Friday only; markets are
-   closed on weekends, so there's nothing new to compute.
-
-   (As noted above, `data/processed/`, `models/`, and `reports/` ARE tracked now so
-   the daily workflow has something to update; only `data/raw/ohlcv/` stays ignored.)
-4. Daily refresh is already wired up. See "Daily automation" above.
+1. Push this repo to GitHub as-is; the workflow is already included.
+2. Go to the repo's Settings, then Actions, then General, then Workflow
+   permissions, and select "Read and write permissions" (required so the
+   workflow can commit back to the repo).
+3. No secrets or API keys are needed; yfinance and the RSS feeds are both
+   free and keyless. Trigger a run manually any time from the Actions tab
+   with "Run workflow".
+4. The cron schedule (`30 12 * * 1-5`, UTC) runs Monday to Friday only, since
+   markets are closed on weekends.
 
 ## Model performance (fill in after your first full run)
 
 | Metric | Value |
 |---|---|
-| Walk-forward mean accuracy | _TBD_ |
-| Walk-forward mean ROC-AUC | _TBD_ |
-| Strategy CAGR (backtest) | _TBD_ |
-| Nifty 50 CAGR (same period) | _TBD_ |
-| Strategy Sharpe | _TBD_ |
-| Days strategy beat index | _TBD_ |
+| Walk-forward mean accuracy | TBD |
+| Walk-forward mean ROC-AUC | TBD |
+| Strategy CAGR (backtest) | TBD |
+| Nifty 50 CAGR (same period) | TBD |
+| Strategy Sharpe | TBD |
+| Days strategy beat index | TBD |
 
-> Being transparent about modest numbers (e.g. "beats the index on 53% of days,
-> Sharpe of 0.4 vs. the index's 0.3") is far more credible to a reviewer than
-> an unbelievable backtest. If results look too good, suspect leakage first.
+Being transparent about modest numbers (for example, beats the index on 53%
+of days, with a Sharpe of 0.4 against the index's 0.3) is far more credible
+to a reviewer than an unbelievable backtest. If results look too good,
+suspect leakage first.
 
 ## Possible extensions
 
-- Swap XGBoost for an LSTM/Temporal Fusion Transformer and compare.
+- Swap XGBoost for an LSTM or Temporal Fusion Transformer and compare.
 - Add options-market signals (India VIX, put-call ratio) as features.
 - Expand from Nifty 50 to Nifty 200 for broader coverage.
-- Add per-stock SHAP explanations ("why this stock ranked #1 today").
-- Deploy the daily pipeline as a scheduled job (GitHub Actions / Airflow) instead of
-  running manually.
+- Persist accumulated news history across container restarts with a small
+  external store (a free-tier database or object storage) instead of the
+  local filesystem.
 
 ## Disclaimer
 
-This project is for educational and portfolio purposes only. It does not constitute
-financial advice. Past backtested performance does not guarantee future results.
+This project is for educational and portfolio purposes only. It does not
+constitute financial advice. Past backtested performance does not guarantee
+future results.
 
 ## Author
 
 **Krish Gupta**, BS in Data Science and Applications, IIT Madras
-[krishgupta.in](https://krishgupta.in) · [LinkedIn](https://www.linkedin.com/in/krish-gupta-11612327a)
+[krishgupta.in](https://krishgupta.in) &middot; [LinkedIn](https://www.linkedin.com/in/krish-gupta-11612327a)

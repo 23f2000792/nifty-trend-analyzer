@@ -1,0 +1,10 @@
+# Optional, heavier dependencies for the FinBERT sentiment backend.
+# Not needed for the default "vader" backend the live Streamlit app uses.
+# Install alongside requirements.txt when running locally or in CI with
+# SENTIMENT_BACKEND=finbert:
+#
+#   pip install -r requirements.txt -r requirements-finbert.txt
+#   SENTIMENT_BACKEND=finbert python scripts/run_pipeline.py
+#
+transformers>=4.40.0
+torch>=2.2.0

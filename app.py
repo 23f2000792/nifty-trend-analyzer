@@ -2,21 +2,28 @@
 app.py
 Dashboard for the Nifty 50 Trend Analyzer.
 
+The app refreshes its own data. On a visit, it checks how long ago the
+pipeline last ran; past config.PIPELINE_REFRESH_HOURS it fetches fresh
+prices and news, rescores sentiment, retrains the model and reruns the
+backtest automatically, then caches the result for the next visitors.
+No manual run, no local terminal, and no GitHub Actions dependency.
+
 Run:
     streamlit run app.py
 """
 import os
 import html
+import time
 import joblib
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS
+from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS, PIPELINE_REFRESH_HOURS, SENTIMENT_BACKEND
 from src.features import FEATURE_COLUMNS
 from src.model import predict_latest
 from src.explain import explain_predictions, top_drivers_text
+from src.pipeline import run_full_pipeline
 
 st.set_page_config(page_title="Nifty 50 Trend Analyzer", layout="wide")
 
@@ -67,9 +74,28 @@ body {{ background-color: {CANVAS}; }}
     font-size: 13px;
     color: #1E3A8A;
     line-height: 1.55;
-    margin-bottom: 28px;
+    margin-bottom: 20px;
 }}
 .notice-card strong {{ font-weight: 600; }}
+
+.status-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: {MUTED};
+    margin-bottom: 24px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid {BORDER};
+}}
+.status-dot {{
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: {SUCCESS};
+    margin-right: 7px;
+}}
 
 .section-label {{
     font-size: 12px;
@@ -193,32 +219,65 @@ table.picks-table tr:last-child td {{ border-bottom: none; }}
 """
 
 
-@st.cache_data(ttl=3600)
-def load_features():
+@st.cache_resource(ttl=PIPELINE_REFRESH_HOURS * 3600, show_spinner=False)
+def ensure_fresh_data():
+    """Runs the full pipeline once per PIPELINE_REFRESH_HOURS window. The
+    Streamlit cache keys this call on nothing but time, so every visitor
+    within the window shares the same cached run, and the first visitor
+    after it expires pays the cost of a fresh one. Returns the time the
+    run finished, used to show "last updated" in the header. A failed
+    run (a network hiccup fetching prices or news) is reported rather
+    than crashing the page, and the dashboard falls back to whatever
+    data is already on disk from an earlier run."""
+    try:
+        run_full_pipeline()
+        return time.time(), None
+    except Exception as exc:
+        existing = os.path.exists(os.path.join(DATA_PROCESSED, "features.csv"))
+        fallback_note = "showing the last successful run" if existing else "no earlier run is available yet"
+        return time.time(), f"The latest refresh failed ({exc}); {fallback_note}."
+
+
+def relative_time(epoch_seconds):
+    delta = time.time() - epoch_seconds
+    if delta < 60:
+        return "just now"
+    if delta < 3600:
+        minutes = int(delta // 60)
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    if delta < 86400:
+        hours = int(delta // 3600)
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    days = int(delta // 86400)
+    return f"{days} day{'s' if days != 1 else ''} ago"
+
+
+@st.cache_data(ttl=PIPELINE_REFRESH_HOURS * 3600)
+def load_features(_version):
     path = os.path.join(DATA_PROCESSED, "features.csv")
     if not os.path.exists(path):
         return None
     return pd.read_csv(path, parse_dates=["Date"])
 
 
-@st.cache_resource
-def load_model():
+@st.cache_resource(ttl=PIPELINE_REFRESH_HOURS * 3600)
+def load_model(_version):
     path = os.path.join(MODELS_DIR, "xgb_model.pkl")
     if not os.path.exists(path):
         return None
     return joblib.load(path)
 
 
-@st.cache_data(ttl=3600)
-def load_backtest():
+@st.cache_data(ttl=PIPELINE_REFRESH_HOURS * 3600)
+def load_backtest(_version):
     path = os.path.join(DATA_PROCESSED, "backtest_results.csv")
     if not os.path.exists(path):
         return None
     return pd.read_csv(path, parse_dates=["Date"])
 
 
-@st.cache_data(ttl=3600)
-def load_fold_metrics():
+@st.cache_data(ttl=PIPELINE_REFRESH_HOURS * 3600)
+def load_fold_metrics(_version):
     path = os.path.join(MODELS_DIR, "walk_forward_metrics.csv")
     if not os.path.exists(path):
         return None
@@ -261,6 +320,30 @@ def render_header():
     )
 
 
+def render_status_row(last_run_epoch, error_note=None):
+    col1, col2 = st.columns([5, 1])
+    with col1:
+        age = relative_time(last_run_epoch)
+        backend_label = "VADER" if SENTIMENT_BACKEND == "vader" else "FinBERT"
+        st.markdown(
+            f'<div class="status-row">'
+            f'<span><span class="status-dot"></span>Data refreshed {age} '
+            f"&middot; sentiment scored with {backend_label} "
+            f"&middot; refreshes automatically every {PIPELINE_REFRESH_HOURS:g} hours</span>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+        if error_note:
+            st.markdown(
+                f'<div class="driver-text" style="margin-bottom: 16px;">{html.escape(error_note)}</div>',
+                unsafe_allow_html=True,
+            )
+    with col2:
+        if st.button("Refresh now", use_container_width=True):
+            ensure_fresh_data.clear()
+            st.rerun()
+
+
 def render_kpi_band(features_df, model, fold_metrics, backtest_df):
     if features_df is None or model is None:
         return
@@ -289,7 +372,7 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
             )
         )
     else:
-        cards.append(kpi_card("Walk-forward accuracy", "Pending", context="Run src/model.py"))
+        cards.append(kpi_card("Walk-forward accuracy", "Pending", context="Waiting on first pipeline run"))
 
     if backtest_df is not None and len(backtest_df):
         strat_total = backtest_df["strategy_cum"].iloc[-1] - 1
@@ -306,7 +389,7 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
             )
         )
     else:
-        cards.append(kpi_card("Strategy return (backtest)", "Pending", context="Run src/backtest.py"))
+        cards.append(kpi_card("Strategy return (backtest)", "Pending", context="Waiting on first pipeline run"))
 
     news_today = int(latest["news_count"].sum())
     cards.append(
@@ -325,8 +408,8 @@ def render_top_picks(features_df, model):
 
     if features_df is None or model is None:
         st.markdown(
-            '<div class="panel"><span class="driver-text">Run the data pipeline first: '
-            "<code>python scripts/run_pipeline.py</code></span></div>",
+            '<div class="panel"><span class="driver-text">The first data refresh is still '
+            "running. This page will update automatically once it finishes.</span></div>",
             unsafe_allow_html=True,
         )
         return
@@ -409,8 +492,8 @@ def render_backtest(backtest_df):
 
     if backtest_df is None:
         st.markdown(
-            '<div class="panel"><span class="driver-text">Run <code>python -m src.backtest</code> '
-            "to generate backtest results.</span></div>",
+            '<div class="panel"><span class="driver-text">The first data refresh is still '
+            "running. Backtest results will appear here once it finishes.</span></div>",
             unsafe_allow_html=True,
         )
         return
@@ -492,14 +575,16 @@ def render_stock_detail(features_df):
 
 def render_methodology():
     with st.expander("Methodology and limitations"):
-        st.markdown("""
+        st.markdown(f"""
 **Pipeline**
 
 1. Daily OHLCV for Nifty 50 stocks through `yfinance`.
 2. Financial news headlines from free RSS feeds (Moneycontrol, Economic Times, LiveMint,
    Business Standard), matched to companies by name.
-3. Headline sentiment scored with FinBERT (`ProsusAI/finbert`), aggregated to a daily
-   per-stock score.
+3. Headline sentiment scored with the **{SENTIMENT_BACKEND}** backend, aggregated to a
+   daily per-stock score. The live app uses VADER by default to stay within Streamlit
+   Community Cloud's free-tier memory; FinBERT is available locally or in CI for higher
+   accuracy on financial language (`SENTIMENT_BACKEND=finbert`).
 4. Features: RSI (14), MACD, price versus moving-average ratios, volatility, volume
    change, sector, P/E, plus the news sentiment score and headline count.
 5. An XGBoost classifier predicts the probability that a stock closes up the next
@@ -509,13 +594,24 @@ def render_methodology():
    index as the benchmark.
 7. Each prediction carries a SHAP explanation naming the features that drove it.
 
+**How the data stays current**
+
+This app refreshes itself. It checks how long ago the pipeline last ran, and once that
+exceeds the configured window it fetches fresh prices and news, rescores sentiment,
+retrains the model and reruns the backtest automatically, in the background of a normal
+page visit. There is no manual step, no local terminal, and no GitHub Actions dependency
+for the live dashboard to stay current. A "Refresh now" button next to the status line
+forces an immediate refresh.
+
 **Limitations**
 
 - Markets are close to efficient. A small, believable edge over a coin flip is a
   realistic outcome for a project like this; a large edge found in a backtest is
   usually overfitting or data leakage.
-- Free RSS feeds only return recent headlines, so sentiment history builds up by
-  running the pipeline daily rather than being backfilled in bulk.
+- Free RSS feeds only return recent headlines. Because the live app's storage resets
+  whenever its container restarts, sentiment coverage reflects the latest refresh
+  rather than weeks of accumulated history. Running the pipeline continuously (for
+  example through the included GitHub Actions workflow) builds that longer history.
 - Transaction costs, slippage and liquidity constraints are not modeled in the
   backtest.
 - This is a research and portfolio artifact, not investment advice.
@@ -532,10 +628,16 @@ def render_footer():
 
 def main():
     render_header()
-    features_df = load_features()
-    model = load_model()
-    backtest_df = load_backtest()
-    fold_metrics = load_fold_metrics()
+
+    with st.spinner("Checking for fresh data. The first run after a restart can take a minute or two."):
+        last_run_epoch, error_note = ensure_fresh_data()
+
+    render_status_row(last_run_epoch, error_note)
+
+    features_df = load_features(last_run_epoch)
+    model = load_model(last_run_epoch)
+    backtest_df = load_backtest(last_run_epoch)
+    fold_metrics = load_fold_metrics(last_run_epoch)
 
     render_kpi_band(features_df, model, fold_metrics, backtest_df)
     render_top_picks(features_df, model)

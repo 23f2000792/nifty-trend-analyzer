@@ -8,6 +8,7 @@ live market-data sites in December 2026. Before relying on this for anything
 beyond a portfolio demo, verify against the official NSE Indices factsheet:
 https://www.niftyindices.com/indices/equity/broad-based-indices/nifty-50
 """
+import os
 
 # ticker (Yahoo Finance format, ".NS" suffix for NSE) -> company display name
 NIFTY50 = {
@@ -141,3 +142,18 @@ REPORTS_DIR = "reports"
 LOOKBACK_DAYS = 730          # ~2 years of daily history to fetch
 TOP_N_PICKS = 5              # how many stocks to surface as "today's top picks"
 RANDOM_STATE = 42
+
+# Sentiment backend: "vader" (lightweight, pure Python, fits comfortably in
+# Streamlit Community Cloud's free-tier memory, runs in seconds) or "finbert"
+# (a finance-tuned BERT model, more accurate but needs torch and transformers
+# plus about 400MB of weights, better suited to a local machine or a GitHub
+# Actions runner than a memory-capped free web container). Override with the
+# SENTIMENT_BACKEND environment variable without touching this file, e.g.
+# SENTIMENT_BACKEND=finbert python scripts/run_pipeline.py
+SENTIMENT_BACKEND = os.environ.get("SENTIMENT_BACKEND", "vader")
+
+# How often the live Streamlit app re-runs the full pipeline on its own, in
+# hours. A visit within this window reuses the last run; a visit after it
+# triggers a fresh run automatically, with no manual step and no GitHub
+# Actions dependency. Override with PIPELINE_REFRESH_HOURS.
+PIPELINE_REFRESH_HOURS = float(os.environ.get("PIPELINE_REFRESH_HOURS", "6"))
