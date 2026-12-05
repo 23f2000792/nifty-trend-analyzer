@@ -326,6 +326,38 @@ def kpi_card(label, value, context="", delta_class=""):
     """
 
 
+def render_html_component(fragment, height=190, scrolling=False):
+    """Render isolated HTML with styles included; component iframes do not inherit app CSS."""
+    css = """
+    <style>
+      * { box-sizing:border-box; font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif; }
+      body { margin:0; padding:2px; color:#0b1220; background:transparent; }
+      .kpi-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:0; }
+      .kpi-grid.three { grid-template-columns:repeat(3,minmax(0,1fr)); }
+      .kpi-card { min-height:112px; background:#fff; border:1px solid #dce5ee; border-radius:15px; padding:17px 18px; box-shadow:0 3px 12px rgba(15,23,42,.035); overflow:hidden; }
+      .kpi-label { font-size:11px; line-height:1.45; font-weight:700; letter-spacing:.075em; text-transform:uppercase; color:#64748b; margin-bottom:9px; }
+      .kpi-value { font-size:clamp(22px,2.1vw,30px); line-height:1.15; font-weight:800; color:#0b1220; overflow-wrap:anywhere; }
+      .kpi-context { font-size:12px; line-height:1.45; color:#64748b; margin-top:7px; }
+      .kpi-delta-up { color:#059669; font-weight:700; } .kpi-delta-down { color:#dc2626; font-weight:700; }
+      .panel { background:#fff; border:1px solid #dce5ee; border-radius:15px; padding:18px; }
+      table.picks-table { width:100%; border-collapse:separate; border-spacing:0; font-size:13px; }
+      table.picks-table th { text-align:left; font-size:11px; line-height:1.4; font-weight:750; letter-spacing:.04em; text-transform:uppercase; color:#526174; background:#f6f9fc; padding:12px 10px; border-bottom:1px solid #dce5ee; white-space:nowrap; }
+      table.picks-table td { padding:13px 10px; border-bottom:1px solid #e8edf3; color:#172033; vertical-align:middle; line-height:1.45; }
+      table.picks-table tr:last-child td { border-bottom:0; }
+      .company-name { font-weight:700; color:#0b1220; } .ticker-sub { font-size:11px; color:#64748b; margin-top:2px; }
+      .prob-cell { display:flex; align-items:center; gap:9px; min-width:145px; }
+      .prob-track { position:relative; flex:1; height:7px; background:#e2e8f0; border-radius:9px; overflow:hidden; }
+      .prob-fill { position:absolute; inset:0 auto 0 0; background:#0f766e; border-radius:9px; }
+      .prob-value { font-weight:750; font-variant-numeric:tabular-nums; width:46px; text-align:right; }
+      .tag { display:inline-block; font-size:11px; font-weight:700; padding:4px 9px; border-radius:999px; }
+      .tag-positive { background:#dcfce7; color:#166534; } .tag-neutral { background:#f1f5f9; color:#475569; } .tag-negative { background:#fee2e2; color:#991b1b; }
+      .driver-text { font-size:12px; line-height:1.55; color:#526174; min-width:260px; }
+      @media(max-width:850px) { .kpi-grid,.kpi-grid.three { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    </style>
+    """
+    components.html(css + fragment, height=height, scrolling=scrolling)
+
+
 def render_header():
     st.markdown(BASE_CSS, unsafe_allow_html=True)
     st.markdown('<div style="font-size:11px;font-weight:800;letter-spacing:.18em;color:#0f766e;margin-bottom:8px;">MARKET INTELLIGENCE / INDIA</div>', unsafe_allow_html=True)
@@ -428,7 +460,7 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
     kpi_html = f'<div class="kpi-grid">{"".join(cards)}</div>'
     # Render custom card HTML in an isolated iframe to prevent Markdown parser
     # from exposing raw fragments as literal text on newer Streamlit versions.
-    components.html(kpi_html, height=190, scrolling=False)
+    render_html_component(kpi_html, height=150, scrolling=False)
 
 
 def render_top_picks(features_df, model):
@@ -500,7 +532,7 @@ def render_top_picks(features_df, model):
     """
     # Use an HTML component for complex table markup; st.markdown may expose
     # nested fragments as literal source depending on Streamlit version.
-    components.html(table_html, height=max(340, 105 + 72 * len(rows)), scrolling=True)
+    render_html_component(table_html, height=max(430, 135 + 78 * len(rows)), scrolling=True)
 
 
 def style_fig(fig, height=380):
@@ -555,10 +587,8 @@ def render_backtest(backtest_df):
         kpi_card("Nifty 50 total return", f"{bench_total * 100:.1f}%"),
         kpi_card("Days strategy beat index", f"{hit_rate * 100:.1f}%"),
     ]
-    st.markdown(
-        f'<div class="kpi-grid" style="grid-template-columns: repeat(3, 1fr);">{"".join(cards)}</div>',
-        unsafe_allow_html=True,
-    )
+    metrics_html = f'<div class="kpi-grid three">{"".join(cards)}</div>'
+    render_html_component(metrics_html, height=150, scrolling=False)
 
 
 def render_stock_detail(features_df):
