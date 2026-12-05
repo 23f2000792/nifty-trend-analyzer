@@ -1,16 +1,3 @@
-"""
-app.py
-Dashboard for the Nifty 50 Trend Analyzer.
-
-The app refreshes its own data. On a visit, it checks how long ago the
-pipeline last ran; past config.PIPELINE_REFRESH_HOURS it fetches fresh
-prices and news, rescores sentiment, retrains the model and reruns the
-backtest automatically, then caches the result for the next visitors.
-No manual run, no local terminal, and no GitHub Actions dependency.
-
-Run:
-    streamlit run app.py
-"""
 import os
 import html
 import time
