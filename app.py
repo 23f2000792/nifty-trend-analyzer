@@ -358,7 +358,7 @@ def render_html_component(fragment, height=190, scrolling=False):
       @media(max-width:850px) { .kpi-grid,.kpi-grid.three { grid-template-columns:repeat(2,minmax(0,1fr)); } }
     </style>
     """
-    st.html(css + fragment, height=height, scrolling=scrolling)
+    st.html(css + fragment)
 
 
 def render_header():
