@@ -157,3 +157,13 @@ SENTIMENT_BACKEND = os.environ.get("SENTIMENT_BACKEND", "finbert").lower()
 # triggers a fresh run automatically, with no manual step and no GitHub
 # Actions dependency. Override with PIPELINE_REFRESH_HOURS.
 PIPELINE_REFRESH_HOURS = float(os.environ.get("PIPELINE_REFRESH_HOURS", "6"))
+
+
+# Optional historical news provider. Keep credentials in environment/secrets.
+NEWS_PROVIDER = os.environ.get("NEWS_PROVIDER", "rss").lower()
+ALPHAVANTAGE_API_KEY = os.environ.get("ALPHAVANTAGE_API_KEY", "")
+# Provider entity IDs should be verified/maintained here, not inferred from fuzzy names.
+# Populate with vendor canonical issuer IDs (and ISIN where available) after validation.
+ISSUER_ENTITY_IDS = {
+    # "RELIANCE.NS": {"provider_id": "...", "isin": "INE002A01018"},
+}

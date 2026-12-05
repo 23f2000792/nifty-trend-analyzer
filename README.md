@@ -287,3 +287,28 @@ Recommended acceptance gate before sentiment can influence production:
 - calibration and drift monitoring, with a feature kill-switch.
 
 Until those conditions are met, sentiment is experimental and excluded from the primary ranking.
+
+
+## Historical news provider adapter
+
+A provider adapter and normalized append-only archive are included in
+`src/historical_news.py`. The optional Alpha Vantage NEWS_SENTIMENT adapter
+supports provider time-window query parameters and normalized records, but
+does not run by default and does not replace RSS unless configured explicitly.
+API access depth, quotas, licensing, and entity metadata depend on the
+provider's current plan. Set `ALPHAVANTAGE_API_KEY` in Streamlit Secrets or
+your environment; never commit the key.
+
+The adapter records canonical URL/content hashes, publication timestamp,
+first-seen timestamp, source, provider ticker/entity metadata, entity-resolution
+status, and raw provider payload. It includes a parquet append/dedupe archive.
+Session alignment uses the `XNSE` exchange calendar when available and returns
+no availability date on calendar failure (fail-closed). This code intentionally
+does not claim an Alpha Vantage article's ticker relevance is a stable issuer
+identifier; validate provider entity mapping and coverage before production.
+
+This is a framework, not a turnkey paid-data entitlement. Validate provider
+historical retention and commercial redistribution terms directly.
+
+
+Provider note: Alpha Vantage currently documents NEWS_SENTIMENT with time_from/time_to, ticker filtering, and up to 1000 records per request; it marks this endpoint Premium. Verify NSE symbol coverage, retention depth, quotas and licensing with your account before adopting it. Source: https://www.alphavantage.co/documentation/

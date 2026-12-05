@@ -18,3 +18,6 @@ The primary classifier defaults to technical/fundamental features only. Sentimen
 7. Validate with purged/embargoed chronological folds, realistic next-session execution, turnover-based costs, benchmarks, and sentiment-on/off paired tests.
 
 No historical archive is synthesized from current RSS data. Until validated data exists, sentiment is excluded from primary production rankings.
+
+## Provider option researched
+Alpha Vantage documents NEWS_SENTIMENT with time_from/time_to filters, ticker filtering and up to 1000 records per request; its current documentation marks this endpoint Premium. Verify NSE ticker coverage, historical retention, quotas and licensing with your account. A ticker relevance score is not an immutable issuer identifier. Source: https://www.alphavantage.co/documentation/
