@@ -1,0 +1,549 @@
+"""
+app.py
+Dashboard for the Nifty 50 Trend Analyzer.
+
+Run:
+    streamlit run app.py
+"""
+import os
+import html
+import joblib
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS
+from src.features import FEATURE_COLUMNS
+from src.model import predict_latest
+from src.explain import explain_predictions, top_drivers_text
+
+st.set_page_config(page_title="Nifty 50 Trend Analyzer", layout="wide")
+
+ACCENT = "#1D4ED8"
+ACCENT_SOFT = "#DBEAFE"
+SUCCESS = "#16A34A"
+ERROR = "#DC2626"
+MUTED = "#64748B"
+BORDER = "#E2E8F0"
+INK = "#0F172A"
+SURFACE = "#FFFFFF"
+CANVAS = "#FAFAFA"
+
+
+BASE_CSS = f"""
+<style>
+#MainMenu, header[data-testid="stHeader"], footer {{ visibility: hidden; height: 0; }}
+
+html, body, [class*="css"] {{
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}}
+
+.block-container {{
+    max-width: 1180px;
+    padding-top: 2.25rem;
+    padding-bottom: 3rem;
+}}
+
+body {{ background-color: {CANVAS}; }}
+
+.page-title {{
+    font-size: 30px;
+    font-weight: 700;
+    color: {INK};
+    letter-spacing: -0.01em;
+    margin-bottom: 2px;
+}}
+.page-subtitle {{
+    font-size: 14px;
+    color: {MUTED};
+    margin-bottom: 20px;
+}}
+
+.notice-card {{
+    background: {ACCENT_SOFT};
+    border-radius: 12px;
+    padding: 14px 18px;
+    font-size: 13px;
+    color: #1E3A8A;
+    line-height: 1.55;
+    margin-bottom: 28px;
+}}
+.notice-card strong {{ font-weight: 600; }}
+
+.section-label {{
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: {MUTED};
+    margin-top: 6px;
+    margin-bottom: 10px;
+}}
+
+.kpi-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    margin-bottom: 28px;
+}}
+@media (max-width: 900px) {{
+    .kpi-grid {{ grid-template-columns: repeat(2, 1fr); }}
+}}
+.kpi-card {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 14px;
+    padding: 18px 20px;
+}}
+.kpi-label {{
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: {MUTED};
+    margin-bottom: 8px;
+}}
+.kpi-value {{
+    font-size: 32px;
+    font-weight: 800;
+    color: {INK};
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+}}
+.kpi-context {{
+    font-size: 12px;
+    color: {MUTED};
+    margin-top: 6px;
+}}
+.kpi-delta-up {{ color: {SUCCESS}; font-weight: 600; }}
+.kpi-delta-down {{ color: {ERROR}; font-weight: 600; }}
+
+.panel {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 14px;
+    padding: 22px 24px;
+    margin-bottom: 24px;
+}}
+
+table.picks-table {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}}
+table.picks-table th {{
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: {MUTED};
+    padding: 8px 10px;
+    border-bottom: 1px solid {BORDER};
+}}
+table.picks-table td {{
+    padding: 12px 10px;
+    border-bottom: 1px solid {BORDER};
+    color: {INK};
+    vertical-align: middle;
+}}
+table.picks-table tr:last-child td {{ border-bottom: none; }}
+.company-name {{ font-weight: 600; color: {INK}; }}
+.ticker-sub {{ font-size: 11px; color: {MUTED}; }}
+
+.prob-cell {{ display: flex; align-items: center; gap: 10px; min-width: 150px; }}
+.prob-track {{
+    position: relative;
+    flex: 1;
+    height: 6px;
+    background: {BORDER};
+    border-radius: 3px;
+    overflow: hidden;
+}}
+.prob-fill {{
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    background: {ACCENT};
+    border-radius: 3px;
+}}
+.prob-value {{ font-weight: 600; font-variant-numeric: tabular-nums; width: 46px; text-align: right; }}
+
+.tag {{
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+}}
+.tag-positive {{ background: #DCFCE7; color: #166534; }}
+.tag-neutral {{ background: #F1F5F9; color: {MUTED}; }}
+.tag-negative {{ background: #FEE2E2; color: #991B1B; }}
+
+.driver-text {{ font-size: 12px; color: {MUTED}; }}
+
+.footer-note {{
+    font-size: 12px;
+    color: {MUTED};
+    text-align: center;
+    margin-top: 36px;
+}}
+.footer-note a {{ color: {ACCENT}; text-decoration: none; }}
+</style>
+"""
+
+
+@st.cache_data(ttl=3600)
+def load_features():
+    path = os.path.join(DATA_PROCESSED, "features.csv")
+    if not os.path.exists(path):
+        return None
+    return pd.read_csv(path, parse_dates=["Date"])
+
+
+@st.cache_resource
+def load_model():
+    path = os.path.join(MODELS_DIR, "xgb_model.pkl")
+    if not os.path.exists(path):
+        return None
+    return joblib.load(path)
+
+
+@st.cache_data(ttl=3600)
+def load_backtest():
+    path = os.path.join(DATA_PROCESSED, "backtest_results.csv")
+    if not os.path.exists(path):
+        return None
+    return pd.read_csv(path, parse_dates=["Date"])
+
+
+@st.cache_data(ttl=3600)
+def load_fold_metrics():
+    path = os.path.join(MODELS_DIR, "walk_forward_metrics.csv")
+    if not os.path.exists(path):
+        return None
+    return pd.read_csv(path)
+
+
+def sentiment_tag(score):
+    if score > 0.1:
+        return '<span class="tag tag-positive">Positive</span>'
+    if score < -0.1:
+        return '<span class="tag tag-negative">Negative</span>'
+    return '<span class="tag tag-neutral">Neutral</span>'
+
+
+def kpi_card(label, value, context="", delta_class=""):
+    delta_html = f'<div class="kpi-context {delta_class}">{context}</div>' if context else ""
+    return f"""
+    <div class="kpi-card">
+        <div class="kpi-label">{html.escape(label)}</div>
+        <div class="kpi-value">{value}</div>
+        {delta_html}
+    </div>
+    """
+
+
+def render_header():
+    st.markdown(BASE_CSS, unsafe_allow_html=True)
+    st.markdown('<div class="page-title">Nifty 50 Trend Analyzer</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="page-subtitle">News sentiment, technical and fundamental signals, '
+        "backtested against the Nifty 50 index.</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="notice-card"><strong>Educational project, not financial advice.</strong> '
+        "Markets are close to efficient and next-day stock moves are inherently noisy. This "
+        "project is evaluated by its backtested performance against a benchmark, not treated "
+        "as a trading signal.</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def render_kpi_band(features_df, model, fold_metrics, backtest_df):
+    if features_df is None or model is None:
+        return
+
+    latest = features_df.sort_values("Date").groupby("ticker").tail(1).copy()
+    latest["prob_up"] = model.predict_proba(latest[FEATURE_COLUMNS])[:, 1]
+    top_row = latest.sort_values("prob_up", ascending=False).iloc[0]
+    top_company = NIFTY50.get(top_row["ticker"], top_row["ticker"])
+
+    cards = [
+        kpi_card(
+            "Top ranked stock",
+            f"{top_row['prob_up'] * 100:.1f}%",
+            context=f"{top_company} &middot; P(up tomorrow)",
+        )
+    ]
+
+    if fold_metrics is not None and len(fold_metrics):
+        mean_acc = fold_metrics["accuracy"].mean()
+        mean_auc = fold_metrics["roc_auc"].mean()
+        cards.append(
+            kpi_card(
+                "Walk-forward accuracy",
+                f"{mean_acc * 100:.1f}%",
+                context=f"Mean ROC-AUC {mean_auc:.2f} across {len(fold_metrics)} folds",
+            )
+        )
+    else:
+        cards.append(kpi_card("Walk-forward accuracy", "Pending", context="Run src/model.py"))
+
+    if backtest_df is not None and len(backtest_df):
+        strat_total = backtest_df["strategy_cum"].iloc[-1] - 1
+        bench_total = backtest_df["bench_cum"].iloc[-1] - 1
+        edge = strat_total - bench_total
+        delta_class = "kpi-delta-up" if edge >= 0 else "kpi-delta-down"
+        sign = "+" if edge >= 0 else ""
+        cards.append(
+            kpi_card(
+                "Strategy return (backtest)",
+                f"{strat_total * 100:.1f}%",
+                context=f"{sign}{edge * 100:.1f} pts vs Nifty 50",
+                delta_class=delta_class,
+            )
+        )
+    else:
+        cards.append(kpi_card("Strategy return (backtest)", "Pending", context="Run src/backtest.py"))
+
+    news_today = int(latest["news_count"].sum())
+    cards.append(
+        kpi_card(
+            "News coverage",
+            f"{news_today}",
+            context="Headlines matched across tracked companies",
+        )
+    )
+
+    st.markdown(f'<div class="kpi-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
+def render_top_picks(features_df, model):
+    st.markdown('<div class="section-label">Today\'s top picks</div>', unsafe_allow_html=True)
+
+    if features_df is None or model is None:
+        st.markdown(
+            '<div class="panel"><span class="driver-text">Run the data pipeline first: '
+            "<code>python scripts/run_pipeline.py</code></span></div>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    n = st.slider("Number of picks", min_value=3, max_value=15, value=TOP_N_PICKS, label_visibility="collapsed")
+
+    try:
+        picks, shap_values = explain_predictions(model, features_df, top_n=n)
+        reasons = top_drivers_text(picks, shap_values)
+    except Exception:
+        picks = predict_latest(model, features_df, top_n=n)
+        reasons = [""] * len(picks)
+
+    rows = []
+    for i, row in picks.reset_index(drop=True).iterrows():
+        company = html.escape(str(NIFTY50.get(row["ticker"], row["ticker"])))
+        ticker = html.escape(str(row["ticker"]))
+        prob = row["prob_up"] * 100
+        rsi = row.get("rsi_14", float("nan"))
+        macd = row.get("macd_diff", float("nan"))
+        sentiment = row.get("sentiment_score", 0.0)
+        driver = html.escape(reasons[i]) if reasons[i] else "No dominant driver"
+
+        rows.append(f"""
+        <tr>
+            <td>{i + 1}</td>
+            <td><div class="company-name">{company}</div><div class="ticker-sub">{ticker}</div></td>
+            <td>
+                <div class="prob-cell">
+                    <div class="prob-track"><div class="prob-fill" style="width:{prob:.1f}%"></div></div>
+                    <div class="prob-value">{prob:.1f}%</div>
+                </div>
+            </td>
+            <td>{rsi:.1f}</td>
+            <td>{macd:+.3f}</td>
+            <td>{sentiment_tag(sentiment)}</td>
+            <td class="driver-text">{driver}</td>
+        </tr>
+        """)
+
+    table_html = f"""
+    <div class="panel">
+    <table class="picks-table">
+        <thead>
+            <tr>
+                <th>Rank</th>
+                <th>Company</th>
+                <th>P(up tomorrow)</th>
+                <th>RSI (14)</th>
+                <th>MACD momentum</th>
+                <th>News sentiment</th>
+                <th>Key drivers</th>
+            </tr>
+        </thead>
+        <tbody>
+            {"".join(rows)}
+        </tbody>
+    </table>
+    </div>
+    """
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
+def style_fig(fig, height=380):
+    fig.update_layout(
+        height=height,
+        margin=dict(l=10, r=10, t=10, b=10),
+        plot_bgcolor=SURFACE,
+        paper_bgcolor=SURFACE,
+        font=dict(family="-apple-system, Segoe UI, Roboto, sans-serif", color=INK, size=12),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        xaxis=dict(showgrid=False, linecolor=BORDER, tickfont=dict(color=MUTED)),
+        yaxis=dict(showgrid=True, gridcolor=BORDER, zeroline=False, tickfont=dict(color=MUTED)),
+    )
+    return fig
+
+
+def render_backtest(backtest_df):
+    st.markdown('<div class="section-label">Backtest: strategy vs Nifty 50 index</div>', unsafe_allow_html=True)
+
+    if backtest_df is None:
+        st.markdown(
+            '<div class="panel"><span class="driver-text">Run <code>python -m src.backtest</code> '
+            "to generate backtest results.</span></div>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=backtest_df["Date"], y=backtest_df["strategy_cum"],
+        name="Strategy (top-N picks)", mode="lines",
+        line=dict(color=ACCENT, width=2.5),
+    ))
+    fig.add_trace(go.Scatter(
+        x=backtest_df["Date"], y=backtest_df["bench_cum"],
+        name="Nifty 50 index", mode="lines",
+        line=dict(color=MUTED, width=1.75, dash="dash"),
+    ))
+    fig = style_fig(fig, height=400)
+    fig.update_yaxes(title_text="Cumulative growth of 1 unit")
+
+    st.markdown('<div class="panel">', unsafe_allow_html=True)
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    strat_total = backtest_df["strategy_cum"].iloc[-1] - 1
+    bench_total = backtest_df["bench_cum"].iloc[-1] - 1
+    hit_rate = (backtest_df["strategy_return"] > backtest_df["bench_return"]).mean()
+
+    cards = [
+        kpi_card("Strategy total return", f"{strat_total * 100:.1f}%"),
+        kpi_card("Nifty 50 total return", f"{bench_total * 100:.1f}%"),
+        kpi_card("Days strategy beat index", f"{hit_rate * 100:.1f}%"),
+    ]
+    st.markdown(
+        f'<div class="kpi-grid" style="grid-template-columns: repeat(3, 1fr);">{"".join(cards)}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_stock_detail(features_df):
+    st.markdown('<div class="section-label">Per-stock detail</div>', unsafe_allow_html=True)
+    if features_df is None:
+        return
+
+    ticker = st.selectbox(
+        "Choose a stock",
+        options=sorted(features_df["ticker"].unique()),
+        format_func=lambda t: f"{NIFTY50.get(t, t)} ({t})",
+        label_visibility="collapsed",
+    )
+    stock_df = features_df[features_df["ticker"] == ticker].sort_values("Date")
+
+    price_fig = go.Figure()
+    price_fig.add_trace(go.Scatter(
+        x=stock_df["Date"], y=stock_df["Close"], mode="lines",
+        line=dict(color=ACCENT, width=2), name="Close price",
+    ))
+    price_fig = style_fig(price_fig, height=320)
+
+    sentiment_fig = go.Figure()
+    sentiment_fig.add_trace(go.Scatter(
+        x=stock_df["Date"], y=stock_df["sentiment_score"], mode="lines",
+        line=dict(color=ACCENT, width=2), name="News sentiment",
+    ))
+    sentiment_fig.add_hline(y=0, line_dash="dot", line_color=MUTED)
+    sentiment_fig = style_fig(sentiment_fig, height=260)
+
+    st.markdown('<div class="panel">', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="kpi-label">{html.escape(str(NIFTY50.get(ticker, ticker)))} close price</div>',
+        unsafe_allow_html=True,
+    )
+    st.plotly_chart(price_fig, use_container_width=True, config={"displayModeBar": False})
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown('<div class="panel">', unsafe_allow_html=True)
+    st.markdown('<div class="kpi-label">Daily news sentiment score</div>', unsafe_allow_html=True)
+    st.plotly_chart(sentiment_fig, use_container_width=True, config={"displayModeBar": False})
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def render_methodology():
+    with st.expander("Methodology and limitations"):
+        st.markdown("""
+**Pipeline**
+
+1. Daily OHLCV for Nifty 50 stocks through `yfinance`.
+2. Financial news headlines from free RSS feeds (Moneycontrol, Economic Times, LiveMint,
+   Business Standard), matched to companies by name.
+3. Headline sentiment scored with FinBERT (`ProsusAI/finbert`), aggregated to a daily
+   per-stock score.
+4. Features: RSI (14), MACD, price versus moving-average ratios, volatility, volume
+   change, sector, P/E, plus the news sentiment score and headline count.
+5. An XGBoost classifier predicts the probability that a stock closes up the next
+   trading day.
+6. Evaluated with walk-forward validation, training only on past data and testing on
+   the following block, to avoid lookahead bias, and backtested against the Nifty 50
+   index as the benchmark.
+7. Each prediction carries a SHAP explanation naming the features that drove it.
+
+**Limitations**
+
+- Markets are close to efficient. A small, believable edge over a coin flip is a
+  realistic outcome for a project like this; a large edge found in a backtest is
+  usually overfitting or data leakage.
+- Free RSS feeds only return recent headlines, so sentiment history builds up by
+  running the pipeline daily rather than being backfilled in bulk.
+- Transaction costs, slippage and liquidity constraints are not modeled in the
+  backtest.
+- This is a research and portfolio artifact, not investment advice.
+        """)
+
+
+def render_footer():
+    st.markdown(
+        '<div class="footer-note">Built by Krish Gupta &middot; '
+        '<a href="https://krishgupta.in">krishgupta.in</a></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def main():
+    render_header()
+    features_df = load_features()
+    model = load_model()
+    backtest_df = load_backtest()
+    fold_metrics = load_fold_metrics()
+
+    render_kpi_band(features_df, model, fold_metrics, backtest_df)
+    render_top_picks(features_df, model)
+    render_backtest(backtest_df)
+    render_stock_detail(features_df)
+    render_methodology()
+    render_footer()
+
+
+if __name__ == "__main__":
+    main()

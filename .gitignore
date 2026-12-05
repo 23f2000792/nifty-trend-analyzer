@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.env
+venv/
+.venv/
+
+# Raw OHLCV is large and re-fetched fresh every pipeline run -- no need to track it.
+data/raw/ohlcv/
+data/raw/fundamentals.csv
+
+# NOTE: data/raw/news/news_master.csv, data/processed/*.csv, models/*.pkl and
+# reports/*.png are intentionally NOT ignored. The daily GitHub Actions
+# workflow (.github/workflows/daily_pipeline.yml) commits these back to the
+# repo after each run -- that's how the deployed Streamlit app picks up
+# fresh "today's picks" without you running anything manually, and how
+# news sentiment history accumulates day over day on an ephemeral CI runner.
+.streamlit/secrets.toml
+.DS_Store
