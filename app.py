@@ -18,6 +18,7 @@ import joblib
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS, PIPELINE_REFRESH_HOURS, SENTIMENT_BACKEND
 from src.features import FEATURE_COLUMNS
@@ -424,7 +425,10 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
         )
     )
 
-    st.markdown(f'<div class="kpi-grid">{"".join(cards)}</div>', unsafe_allow_html=True)
+    kpi_html = f'<div class="kpi-grid">{"".join(cards)}</div>'
+    # Render custom card HTML in an isolated iframe to prevent Markdown parser
+    # from exposing raw fragments as literal text on newer Streamlit versions.
+    components.html(kpi_html, height=190, scrolling=False)
 
 
 def render_top_picks(features_df, model):
@@ -494,7 +498,9 @@ def render_top_picks(features_df, model):
     </table>
     </div>
     """
-    st.markdown(table_html, unsafe_allow_html=True)
+    # Use an HTML component for complex table markup; st.markdown may expose
+    # nested fragments as literal source depending on Streamlit version.
+    components.html(table_html, height=max(340, 105 + 72 * len(rows)), scrolling=True)
 
 
 def style_fig(fig, height=380):
