@@ -22,7 +22,7 @@ import shap
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS
 from src.features import FEATURE_COLUMNS
-from src.model import predict_latest
+from src.model import predict_latest, clean_numeric_features
 
 # Friendly display names for each feature, used in generated explanations.
 FEATURE_LABELS = {
@@ -54,11 +54,13 @@ def explain_predictions(model, df, feature_cols=FEATURE_COLUMNS, top_n=TOP_N_PIC
     df = df.copy()
     df["Date"] = pd.to_datetime(df["Date"])
     latest = df.sort_values("Date").groupby("ticker").tail(1)
-    latest["prob_up"] = model.predict_proba(latest[feature_cols])[:, 1]
+    model_cols = list(getattr(model, "feature_names_in_", feature_cols))
+    latest_X = clean_numeric_features(latest[model_cols])
+    latest["prob_up"] = model.predict_proba(latest_X)[:, 1]
     picks = latest.sort_values("prob_up", ascending=False).head(top_n).reset_index(drop=True)
 
     explainer = load_explainer(model)
-    shap_values = explainer.shap_values(picks[feature_cols])
+    shap_values = explainer.shap_values(clean_numeric_features(picks[model_cols]))
     # XGBClassifier binary case: shap_values is already a single (n, n_features)
     # array for the positive class with TreeExplainer in recent shap versions.
     if isinstance(shap_values, list):
@@ -76,6 +78,7 @@ def top_drivers_text(picks, shap_values, feature_cols=FEATURE_COLUMNS, n_drivers
         row_shap = shap_values[i]
         order = np.argsort(-np.abs(row_shap))[:n_drivers]
         parts = []
+        model_cols = list(getattr(picks, "model_feature_names", feature_cols))
         for idx in order:
             fname = feature_cols[idx]
             label = FEATURE_LABELS.get(fname, fname)

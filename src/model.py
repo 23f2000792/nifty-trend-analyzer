@@ -43,16 +43,37 @@ def walk_forward_splits(df, date_col="Date", n_splits=5, test_size_days=40):
         yield train_idx, test_idx
 
 
+def clean_numeric_features(X):
+    """Normalize feature dtypes and remove infinities/extreme overflow values."""
+    X = X.copy()
+    for col in X.columns:
+        X[col] = pd.to_numeric(X[col], errors="coerce")
+    X = X.replace([np.inf, -np.inf], np.nan)
+    X = X.mask(X.abs() > 1e12, np.nan)
+    return X
+
+
 def train_and_evaluate(df, feature_cols=FEATURE_COLUMNS, target_col="target_up"):
     df = df.copy()
     df["Date"] = pd.to_datetime(df["Date"])
-    df = df.sort_values("Date")
+    df = df.replace([np.inf, -np.inf], np.nan)
+    # Do not train on the final row for each ticker: next-day return is unknown.
+    if "next_day_return" in df.columns:
+        df = df.dropna(subset=["next_day_return"])
+    df = df.dropna(subset=[target_col, "Date"]).sort_values("Date").reset_index(drop=True)
 
     fold_metrics = []
     last_model = None
     for fold, (train_idx, test_idx) in enumerate(walk_forward_splits(df)):
-        X_train, y_train = df.loc[train_idx, feature_cols], df.loc[train_idx, target_col]
-        X_test, y_test = df.loc[test_idx, feature_cols], df.loc[test_idx, target_col]
+        X_train = clean_numeric_features(df.loc[train_idx, feature_cols])
+        X_test = clean_numeric_features(df.loc[test_idx, feature_cols])
+        y_train = df.loc[train_idx, target_col].astype(int)
+        y_test = df.loc[test_idx, target_col].astype(int)
+        # Remove columns that have no usable observations in this training fold.
+        usable = X_train.columns[X_train.notna().any(axis=0)]
+        X_train, X_test = X_train[usable], X_test[usable]
+        if len(usable) == 0:
+            continue
 
         model = XGBClassifier(
             n_estimators=200,
@@ -92,7 +113,13 @@ def train_and_evaluate(df, feature_cols=FEATURE_COLUMNS, target_col="target_up")
         subsample=0.8, colsample_bytree=0.8, eval_metric="logloss",
         random_state=RANDOM_STATE,
     )
-    final_model.fit(df[feature_cols], df[target_col])
+    X_all = clean_numeric_features(df[feature_cols])
+    y_all = df[target_col].astype(int)
+    usable = X_all.columns[X_all.notna().any(axis=0)]
+    X_all = X_all[usable]
+    if X_all.empty:
+        raise ValueError("No usable numeric features remain after cleaning.")
+    final_model.fit(X_all, y_all)
 
     return final_model, metrics_df
 
@@ -102,7 +129,9 @@ def predict_latest(model, df, feature_cols=FEATURE_COLUMNS, top_n=5):
     df = df.copy()
     df["Date"] = pd.to_datetime(df["Date"])
     latest = df.sort_values("Date").groupby("ticker").tail(1)
-    latest["prob_up"] = model.predict_proba(latest[feature_cols])[:, 1]
+    model_cols = list(getattr(model, "feature_names_in_", feature_cols))
+    X_latest = clean_numeric_features(latest[model_cols])
+    latest["prob_up"] = model.predict_proba(X_latest)[:, 1]
     ranked = latest.sort_values("prob_up", ascending=False)
     return ranked[["ticker", "Date", "prob_up", "rsi_14", "macd_diff",
                    "sentiment_score", "news_count"]].head(top_n)

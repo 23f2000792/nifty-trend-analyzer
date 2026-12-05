@@ -21,21 +21,21 @@ import streamlit as st
 
 from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS, PIPELINE_REFRESH_HOURS, SENTIMENT_BACKEND
 from src.features import FEATURE_COLUMNS
-from src.model import predict_latest
+from src.model import predict_latest, clean_numeric_features
 from src.explain import explain_predictions, top_drivers_text
 from src.pipeline import run_full_pipeline
 
 st.set_page_config(page_title="Nifty 50 Trend Analyzer", layout="wide")
 
-ACCENT = "#1D4ED8"
-ACCENT_SOFT = "#DBEAFE"
-SUCCESS = "#16A34A"
+ACCENT = "#0F766E"
+ACCENT_SOFT = "#CCFBF1"
+SUCCESS = "#059669"
 ERROR = "#DC2626"
 MUTED = "#64748B"
 BORDER = "#E2E8F0"
-INK = "#0F172A"
+INK = "#0B1220"
 SURFACE = "#FFFFFF"
-CANVAS = "#FAFAFA"
+CANVAS = "#F4F7FB"
 
 
 BASE_CSS = f"""
@@ -215,6 +215,28 @@ table.picks-table tr:last-child td {{ border-bottom: none; }}
     margin-top: 36px;
 }}
 .footer-note a {{ color: {ACCENT}; text-decoration: none; }}
+/* Premium dashboard finish */
+.stApp {{ background: radial-gradient(circle at 8% 0%, #e6f7f4 0, transparent 28%), {CANVAS}; }}
+.block-container {{ max-width: 1380px; padding-top: 1.6rem; }}
+.page-title {{ font-size: clamp(30px, 3.5vw, 46px); letter-spacing: -0.045em; font-weight: 800;
+  background: linear-gradient(100deg, #0b1220 12%, #0f766e 78%); -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent; }}
+.page-subtitle {{ font-size: 15px; line-height: 1.65; max-width: 850px; }}
+.notice-card {{ border: 1px solid #99f6e4; background: linear-gradient(120deg,#ecfdf5,#f0fdfa);
+  color: #115e59; border-radius: 16px; padding: 16px 20px; }}
+.kpi-card {{ border: 1px solid rgba(203,213,225,.75); border-radius: 18px; padding: 21px 22px;
+  box-shadow: 0 8px 28px rgba(15,23,42,.045); transition: transform .18s ease, box-shadow .18s ease; }}
+.kpi-card:hover {{ transform: translateY(-2px); box-shadow: 0 14px 34px rgba(15,23,42,.08); }}
+.kpi-value {{ letter-spacing: -.04em; }}
+.panel {{ border: 1px solid rgba(203,213,225,.8); border-radius: 20px; padding: 24px;
+  box-shadow: 0 8px 30px rgba(15,23,42,.04); }}
+.section-label {{ color: #0f766e; letter-spacing: .12em; }}
+.status-row {{ background: rgba(255,255,255,.7); border: 1px solid #e2e8f0; border-radius: 14px;
+  padding: 13px 16px; }}
+div[data-testid="stTabs"] button {{ font-weight: 650; }}
+div[data-testid="stTabs"] button[aria-selected="true"] {{ color: #0f766e; }}
+.stButton button {{ border-radius: 12px; border: 1px solid #0f766e; font-weight: 650; }}
+.stButton button[kind="primary"] {{ background: #0f766e; }}
 </style>
 """
 
@@ -305,6 +327,7 @@ def kpi_card(label, value, context="", delta_class=""):
 
 def render_header():
     st.markdown(BASE_CSS, unsafe_allow_html=True)
+    st.markdown('<div style="font-size:11px;font-weight:800;letter-spacing:.18em;color:#0f766e;margin-bottom:8px;">MARKET INTELLIGENCE / INDIA</div>', unsafe_allow_html=True)
     st.markdown('<div class="page-title">Nifty 50 Trend Analyzer</div>', unsafe_allow_html=True)
     st.markdown(
         '<div class="page-subtitle">News sentiment, technical and fundamental signals, '
@@ -349,7 +372,8 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
         return
 
     latest = features_df.sort_values("Date").groupby("ticker").tail(1).copy()
-    latest["prob_up"] = model.predict_proba(latest[FEATURE_COLUMNS])[:, 1]
+    model_cols = list(getattr(model, "feature_names_in_", FEATURE_COLUMNS))
+    latest["prob_up"] = model.predict_proba(clean_numeric_features(latest[model_cols]))[:, 1]
     top_row = latest.sort_values("prob_up", ascending=False).iloc[0]
     top_company = NIFTY50.get(top_row["ticker"], top_row["ticker"])
 
@@ -640,10 +664,18 @@ def main():
     fold_metrics = load_fold_metrics(last_run_epoch)
 
     render_kpi_band(features_df, model, fold_metrics, backtest_df)
-    render_top_picks(features_df, model)
-    render_backtest(backtest_df)
-    render_stock_detail(features_df)
-    render_methodology()
+
+    overview_tab, performance_tab, explorer_tab, methodology_tab = st.tabs(
+        ["Overview & signals", "Performance lab", "Stock explorer", "Methodology"]
+    )
+    with overview_tab:
+        render_top_picks(features_df, model)
+    with performance_tab:
+        render_backtest(backtest_df)
+    with explorer_tab:
+        render_stock_detail(features_df)
+    with methodology_tab:
+        render_methodology()
     render_footer()
 
 
