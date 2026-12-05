@@ -81,17 +81,30 @@ def build_feature_table():
             feat["sector"] = "Unknown"
             feat["trailing_pe"] = np.nan
 
+        # Sentiment features are keyed by India-market calendar date. Only
+        # publication-dated articles should be used; the ingestion stage now
+        # records feed publication time rather than assigning today's date.
+        sentiment_cols = ["sentiment_score", "news_count", "sentiment_dispersion",
+                          "sentiment_confidence", "positive_share", "negative_share", "neutral_share"]
+        for col in sentiment_cols:
+            if col not in sentiment.columns:
+                sentiment[col] = 0.0
         if not sentiment.empty:
-            feat["date_only"] = feat["Date"].dt.date.astype(str)
-            tick_sent = sentiment[sentiment["ticker"] == ticker][["date", "sentiment_score", "news_count"]]
-            tick_sent["date"] = tick_sent["date"].astype(str)
-            feat = feat.merge(tick_sent, left_on="date_only", right_on="date", how="left")
+            feat["date_only"] = pd.to_datetime(feat["Date"]).dt.date.astype(str)
+            tick_sent = sentiment.loc[sentiment["ticker"] == ticker, ["date"] + sentiment_cols].copy()
+            tick_sent["date"] = pd.to_datetime(tick_sent["date"], errors="coerce").dt.date.astype(str)
+            tick_sent = tick_sent.drop_duplicates(["date"], keep="last")
+            feat = feat.merge(tick_sent, left_on="date_only", right_on="date", how="left", validate="many_to_one")
             feat.drop(columns=["date_only", "date"], inplace=True, errors="ignore")
-        feat["sentiment_score"] = feat.get("sentiment_score", np.nan)
-        feat["news_count"] = feat.get("news_count", np.nan)
-        feat["sentiment_score"] = feat["sentiment_score"].fillna(0.0)
-        feat["news_count"] = feat["news_count"].fillna(0)
+        for col in sentiment_cols:
+            feat[col] = pd.to_numeric(feat.get(col, 0.0), errors="coerce").fillna(0.0)
+        feat["news_count"] = np.log1p(feat["news_count"].clip(lower=0))
         feat["has_news"] = (feat["news_count"] > 0).astype(int)
+        # Smoothed sentiment persistence: avoids overreacting to one headline.
+        feat = feat.sort_values("Date").reset_index(drop=True)
+        feat["sentiment_3d_mean"] = feat["sentiment_score"].rolling(3, min_periods=1).mean()
+        feat["sentiment_5d_mean"] = feat["sentiment_score"].rolling(5, min_periods=1).mean()
+        feat["sentiment_change"] = feat["sentiment_score"].diff().fillna(0.0)
 
         all_rows.append(feat)
 
@@ -112,6 +125,9 @@ FEATURE_COLUMNS = [
     "volatility_10d", "volume_change_pct",
     "trailing_pe", "sector",
     "sentiment_score", "news_count", "has_news",
+    "sentiment_dispersion", "sentiment_confidence",
+    "positive_share", "negative_share", "neutral_share",
+    "sentiment_3d_mean", "sentiment_5d_mean", "sentiment_change",
 ]
 
 

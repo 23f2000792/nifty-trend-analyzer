@@ -1,15 +1,6 @@
-"""
-src/news_fetch.py
-Pulls financial news headlines from free RSS feeds (no API key needed) and
-tags each headline with the Nifty 50 ticker(s) it mentions, via simple
-keyword/alias matching.
-
-Run standalone:
-    python -m src.news_fetch
-"""
-import os
-import sys
-import datetime as dt
+"""RSS headline ingestion with publication-time normalization and robust ticker tagging."""
+import os, sys, datetime as dt, re
+from email.utils import parsedate_to_datetime
 import pandas as pd
 import feedparser
 
@@ -17,83 +8,90 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import RSS_FEEDS, COMPANY_ALIASES, DATA_RAW_NEWS
 
 
+def _published_date(entry):
+    """Use feed publication timestamp; convert to India market timezone."""
+    try:
+        if entry.get("published_parsed"):
+            stamp = dt.datetime(*entry.published_parsed[:6], tzinfo=dt.timezone.utc)
+        elif entry.get("updated_parsed"):
+            stamp = dt.datetime(*entry.updated_parsed[:6], tzinfo=dt.timezone.utc)
+        elif entry.get("published"):
+            stamp = parsedate_to_datetime(entry.published)
+        else:
+            return dt.datetime.now(dt.timezone.utc).astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30))).date().isoformat()
+        if stamp.tzinfo is None: stamp = stamp.replace(tzinfo=dt.timezone.utc)
+        india = stamp.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30)))
+        return india.date().isoformat()
+    except Exception:
+        return dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).date().isoformat()
+
+
 def fetch_raw_headlines(feeds=RSS_FEEDS):
-    """Pull entries from each RSS feed. Returns a list of dicts:
-    {title, summary, link, published, source}."""
-    rows = []
+    rows=[]
     for url in feeds:
         try:
-            feed = feedparser.parse(url)
-            source = feed.feed.get("title", url)
+            feed=feedparser.parse(url)
+            source=feed.feed.get("title",url)
+            if getattr(feed,"bozo",False):
+                print(f"  [warn] malformed RSS {url}: {getattr(feed,'bozo_exception','')}")
             for entry in feed.entries:
-                rows.append({
-                    "title": entry.get("title", ""),
-                    "summary": entry.get("summary", entry.get("description", "")),
-                    "link": entry.get("link", ""),
-                    "published": entry.get("published", ""),
-                    "source": source,
-                })
-        except Exception as e:
-            print(f"  [error] feed {url}: {e}")
+                title=(entry.get("title") or "").strip()
+                if not title: continue
+                rows.append({"title":title,"summary":entry.get("summary",entry.get("description","")),
+                             "link":entry.get("link",""),"published":entry.get("published",entry.get("updated","")),
+                             "date":_published_date(entry),"source":source,"feed_url":url})
+        except Exception as e: print(f"  [error] feed {url}: {e}")
     return rows
 
 
+def _boundary_match(text, alias):
+    # Acronyms must match token boundaries; company names can match normalized tokens.
+    text_norm=re.sub(r"[^a-z0-9]+"," ",text.lower()).strip()
+    alias_norm=re.sub(r"[^a-z0-9]+"," ",alias.lower()).strip()
+    if not alias_norm: return False
+    return f" {alias_norm} " in f" {text_norm} "
+
+
 def match_tickers(text, aliases=COMPANY_ALIASES):
-    """Return the list of tickers whose aliases appear (case-insensitive,
-    substring match) inside `text`."""
-    text_lower = text.lower()
-    matched = []
-    for ticker, names in aliases.items():
-        for name in names:
-            if name.lower() in text_lower:
-                matched.append(ticker)
-                break
+    matched=[]
+    for ticker,names in aliases.items():
+        if any(_boundary_match(text,name) for name in names):
+            matched.append(ticker)
     return matched
 
 
 def build_news_dataframe(rows):
-    """Explode each headline into one row per matched ticker. Headlines
-    matching no tracked company are dropped (not useful for per-stock
-    sentiment)."""
-    records = []
+    records=[]
     for row in rows:
-        full_text = f"{row['title']} {row.get('summary', '')}"
-        tickers = match_tickers(full_text)
-        for ticker in tickers:
-            records.append({
-                "date": dt.date.today().isoformat(),
-                "ticker": ticker,
-                "headline": row["title"],
-                "summary": row.get("summary", ""),
-                "link": row["link"],
-                "source": row["source"],
-            })
-    return pd.DataFrame(records)
+        title=(row.get("title") or "").strip()
+        summary=(row.get("summary") or "").strip()
+        # Match both title and summary to avoid missing ticker-specific article context.
+        matched=match_tickers(f"{title} {summary}")
+        for ticker in matched:
+            records.append({"date":row.get("date") or _published_date(row),"ticker":ticker,
+                "headline":title,"summary":summary,"link":row.get("link",""),
+                "source":row.get("source",""),"published":row.get("published",""),
+                "feed_url":row.get("feed_url","")})
+    cols=["date","ticker","headline","summary","link","source","published","feed_url"]
+    return pd.DataFrame(records,columns=cols).drop_duplicates(["date","ticker","headline"])
 
 
 def main():
-    rows = fetch_raw_headlines()
+    rows=fetch_raw_headlines()
     print(f"Pulled {len(rows)} raw headlines from {len(RSS_FEEDS)} feeds")
-    df = build_news_dataframe(rows)
-    print(f"{len(df)} headlines matched to tracked companies")
-
-    os.makedirs(DATA_RAW_NEWS, exist_ok=True)
-    out_path = os.path.join(DATA_RAW_NEWS, f"news_{dt.date.today().isoformat()}.csv")
-    df.to_csv(out_path, index=False)
-    print(f"Saved -> {out_path}")
-
-    # Append to a running master file too, so sentiment history accumulates
-    # across days (RSS feeds only show the last ~24-48h of news).
-    master_path = os.path.join(DATA_RAW_NEWS, "news_master.csv")
+    df=build_news_dataframe(rows)
+    print(f"{len(df)} headline-company matches")
+    os.makedirs(DATA_RAW_NEWS,exist_ok=True)
+    out=os.path.join(DATA_RAW_NEWS,f"news_{dt.date.today().isoformat()}.csv")
+    df.to_csv(out,index=False); print(f"Saved -> {out}")
+    master_path=os.path.join(DATA_RAW_NEWS,"news_master.csv")
     if os.path.exists(master_path):
-        master = pd.read_csv(master_path)
-        combined = pd.concat([master, df], ignore_index=True)
-        combined = combined.drop_duplicates(subset=["date", "ticker", "headline"])
-    else:
-        combined = df
-    combined.to_csv(master_path, index=False)
-    print(f"Master news file updated -> {master_path} ({len(combined)} total rows)")
+        master=pd.read_csv(master_path)
+        combined=pd.concat([master,df],ignore_index=True)
+        combined=combined.drop_duplicates(subset=["ticker","headline"],keep="last")
+    else: combined=df
+    combined.to_csv(master_path,index=False)
+    print(f"Master news file updated -> {master_path} ({len(combined)} rows)")
 
 
-if __name__ == "__main__":
-    main()
+if __name__=="__main__": main()

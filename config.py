@@ -150,7 +150,7 @@ RANDOM_STATE = 42
 # Actions runner than a memory-capped free web container). Override with the
 # SENTIMENT_BACKEND environment variable without touching this file, e.g.
 # SENTIMENT_BACKEND=finbert python scripts/run_pipeline.py
-SENTIMENT_BACKEND = os.environ.get("SENTIMENT_BACKEND", "vader")
+SENTIMENT_BACKEND = os.environ.get("SENTIMENT_BACKEND", "finbert").lower()
 
 # How often the live Streamlit app re-runs the full pipeline on its own, in
 # hours. A visit within this window reuses the last run; a visit after it
