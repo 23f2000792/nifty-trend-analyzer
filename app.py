@@ -218,11 +218,11 @@ table.picks-table tr:last-child td {{ border-bottom: none; }}
 .footer-note a {{ color: {ACCENT}; text-decoration: none; }}
 /* Premium dashboard finish */
 .stApp {{ background: radial-gradient(circle at 8% 0%, #e6f7f4 0, transparent 28%), {CANVAS}; }}
-.block-container {{ max-width: 1380px; padding-top: 1.6rem; }}
-.page-title {{ font-size: clamp(30px, 3.5vw, 46px); letter-spacing: -0.045em; font-weight: 800;
+.block-container {{ max-width: 1440px; padding-top: 2rem; padding-left: clamp(1rem,3vw,2.8rem); padding-right: clamp(1rem,3vw,2.8rem); }}
+.page-title {{ font-size: clamp(32px, 3.7vw, 50px); letter-spacing: -0.045em; font-weight: 800;
   background: linear-gradient(100deg, #0b1220 12%, #0f766e 78%); -webkit-background-clip: text;
   -webkit-text-fill-color: transparent; }}
-.page-subtitle {{ font-size: 15px; line-height: 1.65; max-width: 850px; }}
+.page-subtitle {{ font-size: 15px; line-height: 1.75; max-width: 900px; color:#526174; }}
 .notice-card {{ border: 1px solid #99f6e4; background: linear-gradient(120deg,#ecfdf5,#f0fdfa);
   color: #115e59; border-radius: 16px; padding: 16px 20px; }}
 .kpi-card {{ border: 1px solid rgba(203,213,225,.75); border-radius: 18px; padding: 21px 22px;
@@ -238,6 +238,11 @@ div[data-testid="stTabs"] button {{ font-weight: 650; }}
 div[data-testid="stTabs"] button[aria-selected="true"] {{ color: #0f766e; }}
 .stButton button {{ border-radius: 12px; border: 1px solid #0f766e; font-weight: 650; }}
 .stButton button[kind="primary"] {{ background: #0f766e; }}
+div[data-testid="stTabs"] {{ margin-top: 1.2rem; }}
+div[data-testid="stTabs"] button {{ padding: .8rem 1rem; font-size: 14px; }}
+div[data-testid="stVerticalBlockBorderWrapper"] {{ border-radius: 20px; border-color: #dce5ee; background: rgba(255,255,255,.82); }}
+div[data-testid="stSlider"] label, div[data-testid="stSelectbox"] label {{ color:#526174; font-weight:650; }}
+[data-testid="stPlotlyChart"] {{ border-radius:16px; overflow:hidden; }}
 </style>
 """
 
@@ -331,18 +336,19 @@ def render_html_component(fragment, height=190, scrolling=False):
     css = """
     <style>
       * { box-sizing:border-box; font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif; }
-      body { margin:0; padding:2px; color:#0b1220; background:transparent; }
-      .kpi-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:0; }
+      body { margin:0; padding:3px; color:#0b1220; background:transparent; font-size:14px; }
+      table, td, th { color:#172033; }
+      .kpi-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:0; }
       .kpi-grid.three { grid-template-columns:repeat(3,minmax(0,1fr)); }
-      .kpi-card { min-height:112px; background:#fff; border:1px solid #dce5ee; border-radius:15px; padding:17px 18px; box-shadow:0 3px 12px rgba(15,23,42,.035); overflow:hidden; }
+      .kpi-card { min-height:124px; background:linear-gradient(160deg,#fff 0%,#fbfdff 100%); border:1px solid #dce5ee; border-radius:17px; padding:20px; box-shadow:0 5px 20px rgba(15,23,42,.045); overflow:hidden; }
       .kpi-label { font-size:11px; line-height:1.45; font-weight:700; letter-spacing:.075em; text-transform:uppercase; color:#64748b; margin-bottom:9px; }
-      .kpi-value { font-size:clamp(22px,2.1vw,30px); line-height:1.15; font-weight:800; color:#0b1220; overflow-wrap:anywhere; }
+      .kpi-value { font-size:clamp(25px,2.4vw,34px); line-height:1.15; font-weight:800; color:#0b1220; overflow-wrap:anywhere; }
       .kpi-context { font-size:12px; line-height:1.45; color:#64748b; margin-top:7px; }
       .kpi-delta-up { color:#059669; font-weight:700; } .kpi-delta-down { color:#dc2626; font-weight:700; }
       .panel { background:#fff; border:1px solid #dce5ee; border-radius:15px; padding:18px; }
       table.picks-table { width:100%; border-collapse:separate; border-spacing:0; font-size:13px; }
       table.picks-table th { text-align:left; font-size:11px; line-height:1.4; font-weight:750; letter-spacing:.04em; text-transform:uppercase; color:#526174; background:#f6f9fc; padding:12px 10px; border-bottom:1px solid #dce5ee; white-space:nowrap; }
-      table.picks-table td { padding:13px 10px; border-bottom:1px solid #e8edf3; color:#172033; vertical-align:middle; line-height:1.45; }
+      table.picks-table td { padding:15px 12px; border-bottom:1px solid #e8edf3; color:#172033; vertical-align:middle; line-height:1.45; }
       table.picks-table tr:last-child td { border-bottom:0; }
       .company-name { font-weight:700; color:#0b1220; } .ticker-sub { font-size:11px; color:#64748b; margin-top:2px; }
       .prob-cell { display:flex; align-items:center; gap:9px; min-width:145px; }
@@ -532,7 +538,7 @@ def render_top_picks(features_df, model):
     """
     # Use an HTML component for complex table markup; st.markdown may expose
     # nested fragments as literal source depending on Streamlit version.
-    render_html_component(table_html, height=max(430, 135 + 78 * len(rows)), scrolling=True)
+    render_html_component(table_html, height=min(760, max(460, 145 + 68 * len(rows))), scrolling=True)
 
 
 def style_fig(fig, height=380):
@@ -574,9 +580,8 @@ def render_backtest(backtest_df):
     fig = style_fig(fig, height=400)
     fig.update_yaxes(title_text="Cumulative growth of 1 unit")
 
-    st.markdown('<div class="panel">', unsafe_allow_html=True)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
     strat_total = backtest_df["strategy_cum"].iloc[-1] - 1
     bench_total = backtest_df["bench_cum"].iloc[-1] - 1
@@ -619,18 +624,13 @@ def render_stock_detail(features_df):
     sentiment_fig.add_hline(y=0, line_dash="dot", line_color=MUTED)
     sentiment_fig = style_fig(sentiment_fig, height=260)
 
-    st.markdown('<div class="panel">', unsafe_allow_html=True)
-    st.markdown(
-        f'<div class="kpi-label">{html.escape(str(NIFTY50.get(ticker, ticker)))} close price</div>',
-        unsafe_allow_html=True,
-    )
-    st.plotly_chart(price_fig, use_container_width=True, config={"displayModeBar": False})
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.caption(f"{NIFTY50.get(ticker, ticker)} · closing price history")
+        st.plotly_chart(price_fig, use_container_width=True, config={"displayModeBar": False})
 
-    st.markdown('<div class="panel">', unsafe_allow_html=True)
-    st.markdown('<div class="kpi-label">Daily news sentiment score</div>', unsafe_allow_html=True)
-    st.plotly_chart(sentiment_fig, use_container_width=True, config={"displayModeBar": False})
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.caption("Daily news sentiment · below zero = negative, above zero = positive")
+        st.plotly_chart(sentiment_fig, use_container_width=True, config={"displayModeBar": False})
 
 
 def render_methodology():
