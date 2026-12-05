@@ -268,3 +268,22 @@ future results.
 
 **Krish Gupta**, BS in Data Science and Applications, IIT Madras
 [krishgupta.in](https://krishgupta.in) &middot; [LinkedIn](https://www.linkedin.com/in/krish-gupta-11612327a)
+
+
+## Production sentiment policy (important)
+
+The primary production classifier and live top-picks ranking now **exclude all sentiment-derived features by default**. Sentiment remains available for exploratory analysis and the same-fold ablation in `models/sentiment_ablation.csv`; do not promote it into the live ranking until timestamped historical news coverage is validated.
+
+The RSS ingestion records raw publication timestamps and an `available_date` (India market-session availability proxy). Articles published at/after 15:30 IST are assigned to the next weekday session; weekends roll forward. This is a conservative weekday proxy, **not an exchange-holiday calendar**. Historical RSS feeds are not a dependable backfill, so current headline sentiment must not be retroactively joined across historical price rows or treated as a historical signal.
+
+Ticker tagging uses boundary-aware aliases, but company-name matching can still produce ambiguous mentions (e.g. generic or shared words). Treat the mapping as a candidate entity association, not verified issuer-level relevance. A robust production feed should supply article-level company/entity IDs and historical publication timestamps, retain immutable ingestion records, and evaluate only articles whose `available_at` precedes the signal cutoff.
+
+Recommended acceptance gate before sentiment can influence production:
+- archived timestamped articles with point-in-time availability and holiday-aware NSE session mapping;
+- validated issuer/entity resolution and ambiguity rejection;
+- coverage audit by ticker/date and deduplication by canonical URL/content hash;
+- strictly chronological, purged walk-forward test with realistic execution timing;
+- paired ablation showing stable incremental improvement across folds and regimes, net of turnover/transaction costs;
+- calibration and drift monitoring, with a feature kill-switch.
+
+Until those conditions are met, sentiment is experimental and excluded from the primary ranking.

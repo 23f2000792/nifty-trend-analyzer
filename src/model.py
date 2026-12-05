@@ -22,6 +22,8 @@ from src.features import FEATURE_COLUMNS
 SENTIMENT_FEATURES = [c for c in FEATURE_COLUMNS if c.startswith("sentiment_") or c in
                       ("news_count","has_news","positive_share","negative_share","neutral_share")]
 
+# Default live ranking excludes news sentiment until timestamped, point-in-time\n# coverage is validated. Sentiment remains available for ablation research.\nPRODUCTION_FEATURE_COLUMNS = [c for c in FEATURE_COLUMNS if c not in SENTIMENT_FEATURES]
+
 
 def walk_forward_splits(df, date_col="Date", n_splits=5, test_size_days=40, embargo_days=1):
     """Expanding chronological folds; removes the immediately preceding
@@ -103,7 +105,7 @@ def run_ablation(df, feature_cols=FEATURE_COLUMNS, target_col="target_up",
     return pd.DataFrame(records)
 
 
-def train_and_evaluate(df, feature_cols=FEATURE_COLUMNS, target_col="target_up"):
+def train_and_evaluate(df, feature_cols=PRODUCTION_FEATURE_COLUMNS, target_col="target_up"):
     work=_prepare(df,target_col)
     records=[]; oof=[]
     for fold,(tr,te) in enumerate(walk_forward_splits(work)):
@@ -146,7 +148,7 @@ def train_and_evaluate(df, feature_cols=FEATURE_COLUMNS, target_col="target_up")
     return final_bundle,metrics
 
 
-def predict_latest(model,df,feature_cols=FEATURE_COLUMNS,top_n=5):
+def predict_latest(model,df,feature_cols=PRODUCTION_FEATURE_COLUMNS,top_n=5):
     work=df.copy(); work["Date"]=pd.to_datetime(work["Date"])
     latest=work.sort_values("Date").groupby("ticker").tail(1).copy()
     if isinstance(model,dict):

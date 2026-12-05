@@ -39,7 +39,7 @@ def fetch_raw_headlines(feeds=RSS_FEEDS):
                 if not title: continue
                 rows.append({"title":title,"summary":entry.get("summary",entry.get("description","")),
                              "link":entry.get("link",""),"published":entry.get("published",entry.get("updated","")),
-                             "date":_published_date(entry),"source":source,"feed_url":url})
+                             "date":_published_date(entry),"available_date":_available_session_date(entry.get("published",entry.get("updated",""))),"source":source,"feed_url":url})
         except Exception as e: print(f"  [error] feed {url}: {e}")
     return rows
 
@@ -68,11 +68,11 @@ def build_news_dataframe(rows):
         # Match both title and summary to avoid missing ticker-specific article context.
         matched=match_tickers(f"{title} {summary}")
         for ticker in matched:
-            records.append({"date":row.get("date") or _published_date(row),"ticker":ticker,
+            records.append({"date":row.get("date") or _published_date(row),"available_date":row.get("available_date") or _available_session_date(row.get("published","")),"ticker":ticker,
                 "headline":title,"summary":summary,"link":row.get("link",""),
                 "source":row.get("source",""),"published":row.get("published",""),
                 "feed_url":row.get("feed_url","")})
-    cols=["date","ticker","headline","summary","link","source","published","feed_url"]
+    cols=["date","available_date","ticker","headline","summary","link","source","published","feed_url"]
     return pd.DataFrame(records,columns=cols).drop_duplicates(["date","ticker","headline"])
 
 
