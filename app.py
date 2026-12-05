@@ -19,9 +19,8 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
-import streamlit.components.v1 as components
 
-from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS, PIPELINE_REFRESH_HOURS, SENTIMENT_BACKEND
+from config import NIFTY50, MODELS_DIR, DATA_PROCESSED, TOP_N_PICKS, PIPELINE_REFRESH_HOURS
 from src.features import FEATURE_COLUMNS
 from src.model import predict_latest, clean_numeric_features
 from src.explain import explain_predictions, top_drivers_text
@@ -318,14 +317,6 @@ def load_fold_metrics(_version):
     return pd.read_csv(path)
 
 
-def sentiment_tag(score):
-    if score > 0.1:
-        return '<span class="tag tag-positive">Positive</span>'
-    if score < -0.1:
-        return '<span class="tag tag-negative">Negative</span>'
-    return '<span class="tag tag-neutral">Neutral</span>'
-
-
 def kpi_card(label, value, context="", delta_class=""):
     delta_html = f'<div class="kpi-context {delta_class}">{context}</div>' if context else ""
     return f"""
@@ -367,7 +358,7 @@ def render_html_component(fragment, height=190, scrolling=False):
       @media(max-width:850px) { .kpi-grid,.kpi-grid.three { grid-template-columns:repeat(2,minmax(0,1fr)); } }
     </style>
     """
-    components.html(css + fragment, height=height, scrolling=scrolling)
+    st.iframe(css + fragment, width="stretch", height=height, scrolling=scrolling)
 
 
 def render_header():
@@ -392,11 +383,9 @@ def render_status_row(last_run_epoch, error_note=None):
     col1, col2 = st.columns([5, 1])
     with col1:
         age = relative_time(last_run_epoch)
-        backend_label = "VADER" if SENTIMENT_BACKEND == "vader" else "FinBERT"
         st.markdown(
             f'<div class="status-row">'
             f'<span><span class="status-dot"></span>Data refreshed {age} '
-            f"&middot; "
             f"&middot; refreshes automatically every {PIPELINE_REFRESH_HOURS:g} hours</span>"
             f"</div>",
             unsafe_allow_html=True,
@@ -407,7 +396,7 @@ def render_status_row(last_run_epoch, error_note=None):
                 unsafe_allow_html=True,
             )
     with col2:
-        if st.button("Refresh now", use_container_width=True):
+        if st.button("Refresh now", width="stretch"):
             ensure_fresh_data.clear()
             st.rerun()
 
@@ -469,10 +458,12 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
     # Render custom card HTML in an isolated iframe to prevent Markdown parser
     # from exposing raw fragments as literal text on newer Streamlit versions.
     render_html_component(kpi_html, height=150, scrolling=False)
+    st.caption("How to read: Top ranked = highest model-estimated chance of an up day (not a recommendation). Walk-forward accuracy = historical out-of-sample classification accuracy. Strategy return = simulated cumulative return; compare it with Nifty 50 over the same test period.")
 
 
 def render_top_picks(features_df, model):
-    st.markdown('<div class="section-label">Today\'s top picks</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-label">Stocks ranked by estimated probability</div>', unsafe_allow_html=True)
+    st.caption("Read from the top as the model's strongest estimated chance of closing higher on the next trading day. RSI describes momentum (often watched around 30/70); MACD delta shows momentum direction/strength. Neither is a guarantee.")
 
     if features_df is None or model is None:
         st.markdown(
@@ -500,7 +491,6 @@ def render_top_picks(features_df, model):
         prob = row["prob_up"] * 100
         rsi = row.get("rsi_14", float("nan"))
         macd = row.get("macd_diff", float("nan"))
-        sentiment = row.get("sentiment_score", 0.0)
         driver = html.escape(reasons[i]) if reasons[i] else "No dominant driver"
 
         rows.append(f"""
@@ -515,7 +505,6 @@ def render_top_picks(features_df, model):
             </td>
             <td>{rsi:.1f}</td>
             <td>{macd:+.3f}</td>
-            <td>{sentiment_tag(sentiment)}</td>
             <td class="driver-text">{driver}</td>
         </tr>
         """)
@@ -530,7 +519,6 @@ def render_top_picks(features_df, model):
                 <th>P(up tomorrow)</th>
                 <th>RSI (14)</th>
                 <th>MACD momentum</th>
-                <th>News sentiment</th>
                 <th>Key drivers</th>
             </tr>
         </thead>
@@ -587,7 +575,7 @@ def render_backtest(backtest_df):
     fig.update_layout(hovermode="x unified")
 
     with st.container(border=True):
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
     strat_total = backtest_df["strategy_cum"].iloc[-1] - 1
     bench_total = backtest_df["bench_cum"].iloc[-1] - 1
@@ -613,25 +601,25 @@ def render_backtest(backtest_df):
             dd = go.Figure(go.Scatter(x=bt["Date"],y=bt["drawdown"]*100,mode="lines",
                 fill="tozeroy",line=dict(color="#c2414b",width=1.8),name="Drawdown"))
             dd.update_layout(yaxis_title="Drawdown (%)",height=300)
-            st.plotly_chart(style_fig(dd,300),use_container_width=True)
+            st.plotly_chart(style_fig(dd,300),width="stretch")
         with right:
             st.markdown("**Rolling 20-session Sharpe**")
             rs = go.Figure(go.Scatter(x=bt["Date"],y=bt["rolling_sharpe_20"],mode="lines",
                 line=dict(color="#2563eb",width=1.8),name="Rolling Sharpe"))
             rs.add_hline(y=0,line_dash="dot",line_color="#94a3b8")
             rs.update_layout(yaxis_title="Annualized Sharpe (rolling)",height=300)
-            st.plotly_chart(style_fig(rs,300),use_container_width=True)
+            st.plotly_chart(style_fig(rs,300),width="stretch")
         st.markdown("**Daily return distribution**")
         hist=go.Figure()
         hist.add_trace(go.Histogram(x=bt["strategy_return"]*100,name="Strategy",opacity=.72,nbinsx=40))
         if "bench_return" in bt: hist.add_trace(go.Histogram(x=bt["bench_return"]*100,name="Nifty 50",opacity=.58,nbinsx=40))
         hist.update_layout(barmode="overlay",xaxis_title="Daily return (%)",yaxis_title="Sessions",height=300)
-        st.plotly_chart(style_fig(hist,300),use_container_width=True)
+        st.plotly_chart(style_fig(hist,300),width="stretch")
     with st.expander("Fold-level validation metrics"):
         metrics_path=os.path.join(MODELS_DIR,"walk_forward_metrics.csv")
         if os.path.exists(metrics_path):
             fold=pd.read_csv(metrics_path)
-            st.dataframe(fold,use_container_width=True,hide_index=True)
+            st.dataframe(fold,width="stretch",hide_index=True)
             st.download_button("Download fold metrics CSV",fold.to_csv(index=False),
                 file_name="walk_forward_metrics.csv",mime="text/csv")
         else:
@@ -642,6 +630,7 @@ def render_backtest(backtest_df):
 
 def render_stock_detail(features_df):
     st.markdown('<div class="section-label">Per-stock detail</div>', unsafe_allow_html=True)
+    st.caption("Choose a company to inspect its historical closing price. This view is descriptive, not a forecast.")
     if features_df is None:
         return
 
@@ -660,27 +649,16 @@ def render_stock_detail(features_df):
     ))
     price_fig = style_fig(price_fig, height=320)
 
-    sentiment_fig = go.Figure()
-    sentiment_fig.add_trace(go.Scatter(
-        x=stock_df["Date"], y=stock_df["sentiment_score"], mode="lines",
-        line=dict(color=ACCENT, width=2), name="News sentiment",
-    ))
-    sentiment_fig.add_hline(y=0, line_dash="dot", line_color=MUTED)
-    sentiment_fig = style_fig(sentiment_fig, height=260)
-
     with st.container(border=True):
         st.caption(f"{NIFTY50.get(ticker, ticker)} · closing price history")
-        st.plotly_chart(price_fig, use_container_width=True, config={"displayModeBar": False})
-
-    with st.container(border=True):
-        st.caption("Daily news sentiment · below zero = negative, above zero = positive")
-        st.plotly_chart(sentiment_fig, use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(price_fig, width="stretch", config={"displayModeBar": False})
 
 
 
 def render_market_pulse(features_df):
     """Interactive, data-driven overview with explicit missing-data handling."""
     st.markdown('<div class="section-label">Market breadth & data quality</div>', unsafe_allow_html=True)
+    st.caption("This page answers: how many tracked stocks rose or fell in the latest available session, and how complete or recent is the data?")
     if features_df is None or features_df.empty:
         st.info("No feature dataset is available yet. Trigger a refresh or inspect deployment logs.")
         return
@@ -724,7 +702,7 @@ def render_market_pulse(features_df):
             fig.add_vline(x=0,line_color="#94a3b8")
             fig.update_layout(height=max(420,16*len(movers)),margin=dict(l=8,r=12,t=15,b=10),
                 xaxis_title="Close-to-close change (%)",yaxis_title="",showlegend=False)
-            st.plotly_chart(style_fig(fig,height=max(420,16*len(movers))),use_container_width=True)
+            st.plotly_chart(style_fig(fig,height=max(420,16*len(movers))),width="stretch")
     with right:
         st.markdown("**Coverage / completeness**")
         cols=[c for c in ["Close","rsi_14","macd","trailing_pe"] if c in latest]
@@ -732,7 +710,7 @@ def render_market_pulse(features_df):
         for c in cols:
             coverage=float(latest[c].notna().mean()*100)
             quality.append({"Field":c.replace("_"," ").title(),"Available":f"{coverage:.1f}%","Missing":int(latest[c].isna().sum())})
-        if quality: st.dataframe(pd.DataFrame(quality),hide_index=True,use_container_width=True)
+        if quality: st.dataframe(pd.DataFrame(quality),hide_index=True,width="stretch")
     st.markdown("**Latest constituent snapshot**")
     show=[c for c in ["company","ticker","Close","daily_change_pct","rsi_14","macd_diff","trailing_pe"] if c in latest]
     display=latest[show].copy()
@@ -740,7 +718,7 @@ def render_market_pulse(features_df):
     for c in ["Daily change (%)","MACD delta","RSI 14","Trailing P/E"]:
         if c in display: display[c]=pd.to_numeric(display[c],errors="coerce").round(3)
     st.dataframe(display.sort_values("Daily change (%)",ascending=False,na_position="last"),
-                 hide_index=True,use_container_width=True,height=440)
+                 hide_index=True,width="stretch",height=440)
     st.download_button("Download current feature dataset (CSV)", d.to_csv(index=False),
         file_name="nifty50_features.csv", mime="text/csv")
     st.caption("Breadth and daily moves are computed from the available feature table, not an exchange-certified live feed. Missing observations are excluded rather than silently treated as zero.")
@@ -755,7 +733,7 @@ def render_methodology():
 2. Technical and available fundamental features: RSI, MACD, moving-average ratios, volatility, volume change, sector and P/E.
 3. An XGBoost classifier estimates the probability that the next session closes higher.
 
-News ingestion and sentiment are intentionally disabled in this dashboard because the configured free RSS sources did not reliably resolve issuer matches and returned zero coverage.
+News headlines and sentiment are currently excluded. The free RSS matching pipeline produced zero reliable issuer coverage, so displaying it would be misleading.
         """)
 
 
@@ -783,7 +761,7 @@ def main():
     render_kpi_band(features_df, model, fold_metrics, backtest_df)
 
     pulse_tab, overview_tab, performance_tab, explorer_tab, methodology_tab = st.tabs(
-        ["Market pulse", "Signals & ranking", "Performance lab", "Stock explorer", "Methodology"]
+        ["Market overview", "Stock rankings", "Backtest results", "Explore a stock", "How it works"]
     )
     with pulse_tab:
         render_market_pulse(features_df)

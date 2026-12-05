@@ -16,14 +16,12 @@ from src import data_fetch, features, model, backtest
 
 
 def run_full_pipeline():
-    """Fetches fresh data, scores sentiment, builds features, trains the
+    """Fetches fresh prices, builds features, trains the
     model and runs the backtest, writing every stage's output to disk the
     same way the standalone scripts do. Returns nothing; app.py reloads
     the written CSV/model files afterwards so there is one source of
     truth for both the CLI and the live app."""
     data_fetch.main()
-    news_fetch.main()
-    sentiment.main()
     features.build_feature_table()
     model.main()
     backtest.main()
