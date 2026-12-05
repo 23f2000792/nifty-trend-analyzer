@@ -54,12 +54,20 @@ def explain_predictions(model, df, feature_cols=FEATURE_COLUMNS, top_n=TOP_N_PIC
     df = df.copy()
     df["Date"] = pd.to_datetime(df["Date"])
     latest = df.sort_values("Date").groupby("ticker").tail(1)
-    model_cols = list(getattr(model, "feature_names_in_", feature_cols))
+    if isinstance(model, dict):
+        estimator = model["model"]
+        model_cols = list(model.get("features", feature_cols))
+    else:
+        estimator = model
+        model_cols = list(getattr(model, "feature_names_in_", feature_cols))
+    model_cols = [c for c in model_cols if c in latest.columns]
+    if not model_cols:
+        raise ValueError("No trained model features are available in the latest feature table.")
     latest_X = clean_numeric_features(latest[model_cols])
-    latest["prob_up"] = model.predict_proba(latest_X)[:, 1]
+    latest["prob_up"] = estimator.predict_proba(latest_X)[:, 1]
     picks = latest.sort_values("prob_up", ascending=False).head(top_n).reset_index(drop=True)
 
-    explainer = load_explainer(model)
+    explainer = load_explainer(estimator)
     shap_values = explainer.shap_values(clean_numeric_features(picks[model_cols]))
     # XGBClassifier binary case: shap_values is already a single (n, n_features)
     # array for the positive class with TreeExplainer in recent shap versions.
@@ -78,7 +86,6 @@ def top_drivers_text(picks, shap_values, feature_cols=FEATURE_COLUMNS, n_drivers
         row_shap = shap_values[i]
         order = np.argsort(-np.abs(row_shap))[:n_drivers]
         parts = []
-        model_cols = list(getattr(picks, "model_feature_names", feature_cols))
         for idx in order:
             fname = feature_cols[idx]
             label = FEATURE_LABELS.get(fname, fname)

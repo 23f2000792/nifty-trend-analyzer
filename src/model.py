@@ -22,7 +22,9 @@ from src.features import FEATURE_COLUMNS
 SENTIMENT_FEATURES = [c for c in FEATURE_COLUMNS if c.startswith("sentiment_") or c in
                       ("news_count","has_news","positive_share","negative_share","neutral_share")]
 
-# Default live ranking excludes news sentiment until timestamped, point-in-time\n# coverage is validated. Sentiment remains available for ablation research.\nPRODUCTION_FEATURE_COLUMNS = [c for c in FEATURE_COLUMNS if c not in SENTIMENT_FEATURES]
+# Default live ranking excludes news sentiment until timestamped, point-in-time
+# coverage is validated. Sentiment remains available for ablation research.
+PRODUCTION_FEATURE_COLUMNS = [c for c in FEATURE_COLUMNS if c not in SENTIMENT_FEATURES]
 
 
 def walk_forward_splits(df, date_col="Date", n_splits=5, test_size_days=40, embargo_days=1):
@@ -71,11 +73,26 @@ def _metrics(y, p):
 
 
 def _prepare(df, target_col):
-    work=df.copy()
-    work["Date"]=pd.to_datetime(work["Date"],errors="coerce")
-    if "next_day_return" in work: work=work.dropna(subset=["next_day_return"])
-    work=work.dropna(subset=[target_col,"Date"]).sort_values(["Date","ticker"]).reset_index(drop=True)
-    work[target_col]=work[target_col].astype(int)
+    required = {"Date", "ticker", target_col}
+    missing = required.difference(df.columns)
+    if missing:
+        raise ValueError(f"Training table is missing required columns: {sorted(missing)}")
+    work = df.copy()
+    work["Date"] = pd.to_datetime(work["Date"], errors="coerce")
+    if "next_day_return" in work:
+        work["next_day_return"] = pd.to_numeric(work["next_day_return"], errors="coerce")
+        work = work.dropna(subset=["next_day_return"])
+    work[target_col] = pd.to_numeric(work[target_col], errors="coerce")
+    work = work.dropna(subset=[target_col, "Date", "ticker"])
+    work = work[work[target_col].isin([0, 1])]
+    duplicate_count = int(work.duplicated(["Date", "ticker"], keep="last").sum())
+    if duplicate_count:
+        warnings.warn(f"Removing {duplicate_count} duplicate ticker-date rows before training.", RuntimeWarning)
+        work = work.drop_duplicates(["Date", "ticker"], keep="last")
+    work = work.sort_values(["Date", "ticker"]).reset_index(drop=True)
+    work[target_col] = work[target_col].astype(int)
+    if work.empty or work[target_col].nunique() < 2:
+        raise ValueError("Training data must contain both target classes and valid dated ticker rows.")
     return work
 
 

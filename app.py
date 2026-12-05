@@ -1,8 +1,22 @@
+"""
+app.py
+Dashboard for the Nifty 50 Trend Analyzer.
+
+The app refreshes its own data. On a visit, it checks how long ago the
+pipeline last ran; past config.PIPELINE_REFRESH_HOURS it fetches fresh
+prices and news, rescores sentiment, retrains the model and reruns the
+backtest automatically, then caches the result for the next visitors.
+No manual run, no local terminal, and no GitHub Actions dependency.
+
+Run:
+    streamlit run app.py
+"""
 import os
 import html
 import time
 import joblib
 import pandas as pd
+import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
@@ -13,7 +27,12 @@ from src.model import predict_latest, clean_numeric_features
 from src.explain import explain_predictions, top_drivers_text
 from src.pipeline import run_full_pipeline
 
-st.set_page_config(page_title="Nifty 50 Trend Analyzer", layout="wide")
+st.set_page_config(
+    page_title="Nifty 50 | Market Intelligence",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
 ACCENT = "#0F766E"
 ACCENT_SOFT = "#CCFBF1"
@@ -398,8 +417,13 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
         return
 
     latest = features_df.sort_values("Date").groupby("ticker").tail(1).copy()
-    model_cols = list(getattr(model, "feature_names_in_", FEATURE_COLUMNS))
-    latest["prob_up"] = model.predict_proba(clean_numeric_features(latest[model_cols]))[:, 1]
+    estimator = model["model"] if isinstance(model, dict) else model
+    model_cols = list(model.get("features", FEATURE_COLUMNS)) if isinstance(model, dict) else list(getattr(model, "feature_names_in_", FEATURE_COLUMNS))
+    model_cols = [c for c in model_cols if c in latest.columns]
+    if not model_cols:
+        st.warning("Model artifact feature schema does not match the feature table.")
+        return
+    latest["prob_up"] = estimator.predict_proba(clean_numeric_features(latest[model_cols]))[:, 1]
     top_row = latest.sort_values("prob_up", ascending=False).iloc[0]
     top_company = NIFTY50.get(top_row["ticker"], top_row["ticker"])
 
@@ -441,12 +465,12 @@ def render_kpi_band(features_df, model, fold_metrics, backtest_df):
     else:
         cards.append(kpi_card("Strategy return (backtest)", "Pending", context="Waiting on first pipeline run"))
 
-    news_today = int(latest["news_count"].sum())
+    names_with_news = int((pd.to_numeric(latest.get("has_news", 0), errors="coerce").fillna(0) > 0).sum()) if "has_news" in latest else int((pd.to_numeric(latest["news_count"], errors="coerce").fillna(0) > 0).sum())
     cards.append(
         kpi_card(
-            "News coverage",
-            f"{news_today}",
-            context="Headlines matched across tracked companies",
+            "Names with news",
+            f"{names_with_news}",
+            context="Constituents with at least one matched headline",
         )
     )
 
@@ -470,8 +494,10 @@ def render_top_picks(features_df, model):
     n = st.slider("Number of picks", min_value=3, max_value=15, value=TOP_N_PICKS, label_visibility="collapsed")
 
     try:
-        picks, shap_values = explain_predictions(model, features_df, top_n=n)
-        reasons = top_drivers_text(picks, shap_values)
+        estimator = model["model"] if isinstance(model, dict) else model
+        cols = list(model.get("features", FEATURE_COLUMNS)) if isinstance(model, dict) else list(getattr(model, "feature_names_in_", FEATURE_COLUMNS))
+        picks, shap_values = explain_predictions(model, features_df, feature_cols=cols, top_n=n)
+        reasons = top_drivers_text(picks, shap_values, feature_cols=cols)
     except Exception:
         picks = predict_latest(model, features_df, top_n=n)
         reasons = [""] * len(picks)
@@ -565,7 +591,9 @@ def render_backtest(backtest_df):
         line=dict(color=MUTED, width=1.75, dash="dash"),
     ))
     fig = style_fig(fig, height=400)
-    fig.update_yaxes(title_text="Cumulative growth of 1 unit")
+    fig.update_yaxes(title_text="Growth of 1 (reinvested)", tickformat=".2f")
+    fig.update_xaxes(rangeslider_visible=True)
+    fig.update_layout(hovermode="x unified")
 
     with st.container(border=True):
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
@@ -581,6 +609,44 @@ def render_backtest(backtest_df):
     ]
     metrics_html = f'<div class="kpi-grid three">{"".join(cards)}</div>'
     render_html_component(metrics_html, height=150, scrolling=False)
+
+    bt = backtest_df.copy().sort_values("Date")
+    if "strategy_return" in bt:
+        bt["strategy_return"] = pd.to_numeric(bt["strategy_return"], errors="coerce").fillna(0)
+        bt["drawdown"] = bt["strategy_cum"] / bt["strategy_cum"].cummax() - 1
+        bt["rolling_sharpe_20"] = (bt["strategy_return"].rolling(20).mean() /
+            bt["strategy_return"].rolling(20).std().replace(0, np.nan)) * np.sqrt(252)
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Strategy drawdown**")
+            dd = go.Figure(go.Scatter(x=bt["Date"],y=bt["drawdown"]*100,mode="lines",
+                fill="tozeroy",line=dict(color="#c2414b",width=1.8),name="Drawdown"))
+            dd.update_layout(yaxis_title="Drawdown (%)",height=300)
+            st.plotly_chart(style_fig(dd,300),use_container_width=True)
+        with right:
+            st.markdown("**Rolling 20-session Sharpe**")
+            rs = go.Figure(go.Scatter(x=bt["Date"],y=bt["rolling_sharpe_20"],mode="lines",
+                line=dict(color="#2563eb",width=1.8),name="Rolling Sharpe"))
+            rs.add_hline(y=0,line_dash="dot",line_color="#94a3b8")
+            rs.update_layout(yaxis_title="Annualized Sharpe (rolling)",height=300)
+            st.plotly_chart(style_fig(rs,300),use_container_width=True)
+        st.markdown("**Daily return distribution**")
+        hist=go.Figure()
+        hist.add_trace(go.Histogram(x=bt["strategy_return"]*100,name="Strategy",opacity=.72,nbinsx=40))
+        if "bench_return" in bt: hist.add_trace(go.Histogram(x=bt["bench_return"]*100,name="Nifty 50",opacity=.58,nbinsx=40))
+        hist.update_layout(barmode="overlay",xaxis_title="Daily return (%)",yaxis_title="Sessions",height=300)
+        st.plotly_chart(style_fig(hist,300),use_container_width=True)
+    with st.expander("Fold-level validation metrics"):
+        metrics_path=os.path.join(MODELS_DIR,"walk_forward_metrics.csv")
+        if os.path.exists(metrics_path):
+            fold=pd.read_csv(metrics_path)
+            st.dataframe(fold,use_container_width=True,hide_index=True)
+            st.download_button("Download fold metrics CSV",fold.to_csv(index=False),
+                file_name="walk_forward_metrics.csv",mime="text/csv")
+        else:
+            st.caption("Fold metrics artifact not found. Run the research pipeline to generate it.")
+    st.download_button("Download backtest CSV",backtest_df.to_csv(index=False),
+        file_name="backtest_results.csv",mime="text/csv")
 
 
 def render_stock_detail(features_df):
@@ -620,6 +686,88 @@ def render_stock_detail(features_df):
         st.plotly_chart(sentiment_fig, use_container_width=True, config={"displayModeBar": False})
 
 
+
+def render_market_pulse(features_df):
+    """Interactive, data-driven overview with explicit missing-data handling."""
+    st.markdown('<div class="section-label">Market breadth & data quality</div>', unsafe_allow_html=True)
+    if features_df is None or features_df.empty:
+        st.info("No feature dataset is available yet. Trigger a refresh or inspect deployment logs.")
+        return
+    d = features_df.copy()
+    d["Date"] = pd.to_datetime(d["Date"], errors="coerce")
+    d = d.replace([np.inf, -np.inf], np.nan).dropna(subset=["Date", "ticker"])
+    if d.empty:
+        st.warning("The feature file exists but contains no valid dated ticker observations.")
+        return
+    latest_date = d["Date"].max()
+    age_days = max(0, (pd.Timestamp.now().normalize() - latest_date.normalize()).days)
+    if age_days > 5:
+        st.warning(f"Market data appears stale: latest feature date is {latest_date:%d %b %Y} ({age_days} calendar days old). Treat rankings as historical, not current.")
+    latest = d[d["Date"] == latest_date].copy()
+    prior_dates = sorted(d["Date"].dropna().unique())
+    prior_date = prior_dates[-2] if len(prior_dates) > 1 else None
+    prev = d[d["Date"] == prior_date].set_index("ticker") if prior_date is not None else pd.DataFrame()
+    if not prev.empty:
+        latest["prev_close"] = latest["ticker"].map(prev["Close"] if "Close" in prev else pd.Series(dtype=float))
+        latest["daily_change_pct"] = (latest["Close"] / latest["prev_close"] - 1) * 100
+    else:
+        latest["daily_change_pct"] = np.nan
+    latest["company"] = latest["ticker"].map(NIFTY50).fillna(latest["ticker"])
+    valid_change = latest["daily_change_pct"].dropna()
+    adv = int((valid_change > 0).sum()); dec = int((valid_change < 0).sum()); unchanged = int((valid_change == 0).sum())
+    sentiment = pd.to_numeric(latest.get("sentiment_score", pd.Series(index=latest.index,dtype=float)), errors="coerce")
+    news = pd.to_numeric(latest.get("has_news", latest.get("news_count", pd.Series(index=latest.index,dtype=float))), errors="coerce").fillna(0)
+    cards = [
+        kpi_card("Constituents covered", f"{latest['ticker'].nunique():,}", f"Latest feature date · {latest_date:%d %b %Y}"),
+        kpi_card("Advancers / decliners", f"{adv} / {dec}", f"{unchanged} unchanged · from available close-to-close observations"),
+        kpi_card("Mean sentiment", f"{sentiment.mean():+.3f}" if sentiment.notna().any() else "N/A", "Sentiment is experimental, not production ranker input"),
+        kpi_card("Names with news", f"{int((news>0).sum()):,}", "Coverage indicator; transformed counts are not summed"),
+    ]
+    render_html_component('<div class="kpi-grid">'+"".join(cards)+"</div>",height=155)
+    left,right=st.columns([1.25,1])
+    with left:
+        st.markdown("**Constituent daily moves**")
+        movers=latest[["company","ticker","daily_change_pct"]].dropna().sort_values("daily_change_pct")
+        if movers.empty:
+            st.caption("Daily change unavailable: dataset does not contain a preceding session.")
+        else:
+            fig=go.Figure(go.Bar(x=movers["daily_change_pct"],y=movers["company"],orientation="h",
+                                 marker_color=["#dc6b70" if x<0 else "#159b8a" for x in movers["daily_change_pct"]],
+                                 hovertemplate="%{y}<br>%{x:.2f}%<extra></extra>"))
+            fig.add_vline(x=0,line_color="#94a3b8")
+            fig.update_layout(height=max(420,16*len(movers)),margin=dict(l=8,r=12,t=15,b=10),
+                xaxis_title="Close-to-close change (%)",yaxis_title="",showlegend=False)
+            st.plotly_chart(style_fig(fig,height=max(420,16*len(movers))),use_container_width=True)
+    with right:
+        st.markdown("**Sentiment distribution**")
+        ss=latest["sentiment_score"] if "sentiment_score" in latest else pd.Series(dtype=float)
+        ss=pd.to_numeric(ss,errors="coerce").dropna()
+        if ss.empty:
+            st.info("Sentiment scores are not present in this dataset.")
+        else:
+            fig=go.Figure(go.Histogram(x=ss,nbinsx=24,marker_color="#0f766e"))
+            fig.update_layout(height=300,xaxis_title="Aggregated sentiment score",yaxis_title="Constituents")
+            st.plotly_chart(style_fig(fig,300),use_container_width=True)
+        st.markdown("**Coverage / completeness**")
+        cols=[c for c in ["Close","rsi_14","macd","trailing_pe","sentiment_score","news_count"] if c in latest]
+        quality=[]
+        for c in cols:
+            coverage=float(latest[c].notna().mean()*100)
+            quality.append({"Field":c.replace("_"," ").title(),"Available":f"{coverage:.1f}%","Missing":int(latest[c].isna().sum())})
+        if quality: st.dataframe(pd.DataFrame(quality),hide_index=True,use_container_width=True)
+    st.markdown("**Latest constituent snapshot**")
+    show=[c for c in ["company","ticker","Close","daily_change_pct","rsi_14","macd_diff","sentiment_score","news_count","trailing_pe"] if c in latest]
+    display=latest[show].copy()
+    display=display.rename(columns={"company":"Company","ticker":"Ticker","Close":"Close","daily_change_pct":"Daily change (%)","rsi_14":"RSI 14","macd_diff":"MACD delta","sentiment_score":"Sentiment","news_count":"Log news count","trailing_pe":"Trailing P/E"})
+    for c in ["Daily change (%)","Sentiment","MACD delta","RSI 14","Trailing P/E"]:
+        if c in display: display[c]=pd.to_numeric(display[c],errors="coerce").round(3)
+    st.dataframe(display.sort_values("Daily change (%)",ascending=False,na_position="last"),
+                 hide_index=True,use_container_width=True,height=440)
+    st.download_button("Download current feature dataset (CSV)", d.to_csv(index=False),
+        file_name="nifty50_features.csv", mime="text/csv")
+    st.caption("Breadth and daily moves are computed from the available feature table, not an exchange-certified live feed. Missing observations are excluded rather than silently treated as zero.")
+
+
 def render_methodology():
     with st.expander("Methodology and limitations"):
         st.markdown(f"""
@@ -643,11 +791,12 @@ def render_methodology():
 
 **How the data stays current**
 
-This app refreshes itself. It checks how long ago the pipeline last ran, and once that
-exceeds the configured window it fetches fresh prices and news, rescores sentiment,
-retrains the model and reruns the backtest automatically, in the background of a normal
-page visit. There is no manual step, no local terminal, and no GitHub Actions dependency
-for the live dashboard to stay current. A "Refresh now" button next to the status line
+The app attempts a pipeline refresh when its in-process cache expires and a visitor loads
+the page. This is not a durable scheduler: process restarts, ephemeral storage, provider
+rate limits, and concurrent cold starts can affect refresh behavior. For production,
+schedule ingestion/training outside the UI (GitHub Actions or a managed job), persist
+versioned artifacts in durable storage, and have Streamlit read the latest successful
+artifact bundle. Do not rely on page visits as the sole scheduler. A "Refresh now" button next to the status line
 forces an immediate refresh.
 
 **Limitations**
@@ -688,9 +837,11 @@ def main():
 
     render_kpi_band(features_df, model, fold_metrics, backtest_df)
 
-    overview_tab, performance_tab, explorer_tab, methodology_tab = st.tabs(
-        ["Overview & signals", "Performance lab", "Stock explorer", "Methodology"]
+    pulse_tab, overview_tab, performance_tab, explorer_tab, methodology_tab = st.tabs(
+        ["Market pulse", "Signals & ranking", "Performance lab", "Stock explorer", "Methodology"]
     )
+    with pulse_tab:
+        render_market_pulse(features_df)
     with overview_tab:
         render_top_picks(features_df, model)
     with performance_tab:
