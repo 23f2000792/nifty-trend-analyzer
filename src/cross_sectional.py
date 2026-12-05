@@ -94,7 +94,8 @@ def run_walk_forward(df, feature_cols=FEATURE_COLUMNS, n_splits=5, test_size_day
                                                        test_size_days=test_size_days)):
         train=d.iloc[tr].copy(); test=d.iloc[te].copy()
         # XGB does not natively impute; median imputation fit only on train.
-        Xtr=clean_numeric_features(train[feature_cols]); Xte=clean_numeric_features(test[feature_cols])
+        cols=[c for c in feature_cols if c in train.columns and c in test.columns]
+        Xtr=clean_numeric_features(train[cols]); Xte=clean_numeric_features(test[cols])
         usable=Xtr.columns[Xtr.notna().any()]
         Xtr=Xtr[usable]; Xte=Xte[usable]
         if not len(usable): continue
@@ -125,7 +126,8 @@ def run_walk_forward(df, feature_cols=FEATURE_COLUMNS, n_splits=5, test_size_day
 
 def train_final(df,feature_cols=FEATURE_COLUMNS):
     d=prepare_cross_section(df)
-    X=clean_numeric_features(d[feature_cols]); usable=X.columns[X.notna().any()]
+    cols=[c for c in feature_cols if c in d.columns]
+    X=clean_numeric_features(d[cols]); usable=X.columns[X.notna().any()]
     imputer=SimpleImputer(strategy="median")
     Xi=imputer.fit_transform(X[usable])
     model=make_ranker(); model.fit(Xi,d["relative_return"])

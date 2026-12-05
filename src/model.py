@@ -139,16 +139,22 @@ def train_and_evaluate(df, feature_cols=FEATURE_COLUMNS, target_col="target_up")
     X=clean_numeric_features(work[feature_cols]); usable=X.columns[X.notna().any()]
     X=X[usable]
     final=_make_xgb(); final.fit(X,work[target_col])
-    final.feature_names_in_=np.asarray(list(usable),dtype=object)
-    return final,metrics
+    # XGBoost exposes feature_names_in_ as a read-only property after fit.
+    # Persist estimator and exact feature list together in a wrapper artifact.
+    final_bundle={"model": final, "features": list(usable)}
+    joblib.dump(final_bundle, os.path.join(MODELS_DIR, "classifier_bundle.pkl"))
+    return final_bundle,metrics
 
 
 def predict_latest(model,df,feature_cols=FEATURE_COLUMNS,top_n=5):
     work=df.copy(); work["Date"]=pd.to_datetime(work["Date"])
     latest=work.sort_values("Date").groupby("ticker").tail(1).copy()
-    cols=list(getattr(model,"feature_names_in_",feature_cols))
+    if isinstance(model,dict):
+        estimator=model["model"]; cols=list(model["features"])
+    else:
+        estimator=model; cols=list(getattr(model,"feature_names_in_",feature_cols))
     X=clean_numeric_features(latest[cols])
-    latest["prob_up"]=model.predict_proba(X)[:,1]
+    latest["prob_up"]=estimator.predict_proba(X)[:,1]
     ranked=latest.sort_values("prob_up",ascending=False)
     show=[c for c in ["ticker","Date","prob_up","rsi_14","macd_diff","sentiment_score","news_count"] if c in ranked]
     return ranked[show].head(top_n)
